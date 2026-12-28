@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
@@ -24,26 +23,10 @@ type versionAsk struct {
 // UntestedVersionError: a connect needs the operator's consent to an
 // untested MySQL version and did not have it; the panel stored nothing.
 type UntestedVersionError struct {
-	Version  string // the release the consent has to name
-	AgentOld bool   // the agent is not at the panel's version
+	Version string // the release the consent has to name
 }
 
 func (e *UntestedVersionError) Error() string { return monitor.TextVersionNotSaved }
-
-// olderAgent reports whether the server's agent is not at the panel's
-// version, and the MySQL version its probe found.
-func (r *Runner) olderAgent(serverID int64) (old bool, probed string, err error) {
-	srv, err := r.d.Store.GetServer(serverID)
-	if err != nil {
-		return false, "", err
-	}
-	old = r.d.Version != "" && srv.AgentVersion != "" && srv.AgentVersion != r.d.Version
-	var probe proto.ProbeResult
-	if srv.ProbeJSON != "" && json.Unmarshal([]byte(srv.ProbeJSON), &probe) == nil {
-		probed = monitor.BoundedVersion(probe.MySQL.Version)
-	}
-	return old, probed, nil
-}
 
 // recordVersion puts the version an agent answered into inv, which still
 // holds the earlier answer. Whether it is tested is only what the agent
@@ -53,6 +36,8 @@ func recordVersion(inv *store.Inventory, st proto.MySQLStatus) {
 	v := monitor.BoundedVersion(st.Version)
 	state := store.VersionUnknown
 	switch {
+	case st.VersionFork:
+		state = store.VersionForked
 	case st.Tested():
 		state = store.VersionTested
 	case st.VersionTested != nil:
@@ -61,6 +46,8 @@ func recordVersion(inv *store.Inventory, st proto.MySQLStatus) {
 	switch {
 	case state == store.VersionTested:
 		inv.VersionAlert = false
+	case state == store.VersionForked && inv.Connected && inv.VersionState == store.VersionTested:
+		inv.VersionAlert = true // a fork may carry the same release number
 	case state == store.VersionUntested && !mysqlversion.NeedsNotice(v, false):
 		inv.VersionAlert = false // one the panel cannot use: refused elsewhere
 	case state == store.VersionUntested && inv.Connected && inv.VersionState == store.VersionTested &&
@@ -83,7 +70,7 @@ func (r *Runner) noteVersion(serverID int64, h proto.HealthSnapshot) {
 		return
 	}
 	v := monitor.BoundedVersion(h.Version)
-	decided := inv.VersionState == store.VersionTested || inv.VersionState == store.VersionUntested
+	decided := inv.VersionState != store.VersionNotRecorded && inv.VersionState != store.VersionUnknown
 	if v == inv.Version && decided {
 		return
 	}

@@ -34,12 +34,14 @@ const (
 
 // kindRepeat overrides Config.Repeat for one-time notices (spec 5.14):
 // master_quarantined is sent once, master_lock_expired at most every 24 h
-// (the agent repeats a lock kept). Both close after 24 h without a
-// message: closing them is no recovery (quietKinds).
+// (the agent repeats a lock kept). Those two close after 24 h without a
+// message: closing them is no recovery (quietKinds). version_untested is
+// sent once and recovers like any other alert.
 var (
 	kindRepeat = map[string]time.Duration{
 		monitor.KindMasterQuarantined: 0, // never repeated, not even after a snooze
 		monitor.KindMasterLockExpired: 24 * time.Hour,
+		monitor.KindVersionUntested:   0, // once per change of version
 	}
 	quietKinds = map[string]bool{monitor.KindMasterQuarantined: true, monitor.KindMasterLockExpired: true}
 )

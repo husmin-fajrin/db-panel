@@ -599,7 +599,7 @@ func quoteString(s string) string {
 // consentMissing reports whether p asks for consent to an untested version
 // and st's server needs one p does not give.
 func consentMissing(p proto.ConnectParams, st proto.MySQLStatus) bool {
-	if !p.ConsentRequired || !mysqlversion.NeedsNotice(st.Version, st.Tested()) {
+	if !p.ConsentRequired || !mysqlversion.ConsentNeeded(st.Version, st.VersionTested, st.VersionFork) {
 		return false
 	}
 	return !p.AcceptUntested || !mysqlversion.SameRelease(p.AcceptedVersion, st.Version)

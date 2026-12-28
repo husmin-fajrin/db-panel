@@ -30,35 +30,34 @@ func TestConnectUntestedNeedsConsent(t *testing.T) {
 		accepted string
 		notSaved bool
 	}{
-		"fork without consent":         {tested: boolPtr(false)},
-		"older agent without consent":  {},
+		"untested without consent":     {tested: boolPtr(false)},
 		"not saved by the agent":       {tested: boolPtr(false), notSaved: true},
-		"consent for another version":  {tested: boolPtr(false), accept: true, accepted: "8.0.35"},
-		"a version without the accept": {tested: boolPtr(false), accepted: "8.0.36-28"},
+		"consent for another version":  {tested: boolPtr(false), accept: true, accepted: "8.4.2"},
+		"a version without the accept": {tested: boolPtr(false), accepted: "8.4.3"},
 	} {
-		res := versionAnswer("8.0.36-28", c.tested)
+		res := versionAnswer("8.4.3", c.tested)
 		res.NotSaved = c.notSaved
 		fa.reply("mysql.connect", res)
 		q := p
 		q.AcceptUntested, q.AcceptedVersion = c.accept, c.accepted
 		_, err := e.r.Connect(ctx, fa.id, q)
 		var uv *UntestedVersionError
-		if !errors.As(err, &uv) || uv.Version != "8.0.36-28" {
-			t.Errorf("%s: err = %v, want UntestedVersionError for 8.0.36-28", name, err)
+		if !errors.As(err, &uv) || uv.Version != "8.4.3" {
+			t.Errorf("%s: err = %v, want UntestedVersionError for 8.4.3", name, err)
 		}
 		if inv, err := e.st.GetInventory(fa.id); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s: inventory stored: %+v, %v", name, inv, err)
 		}
 	}
 
-	fa.reply("mysql.connect", versionAnswer("8.0.36-28", boolPtr(false)))
-	p.AcceptUntested, p.AcceptedVersion = true, "8.0.36-28"
+	fa.reply("mysql.connect", versionAnswer("8.4.3", boolPtr(false)))
+	p.AcceptUntested, p.AcceptedVersion = true, "8.4.3"
 	if _, err := e.r.Connect(ctx, fa.id, p); err != nil {
 		t.Fatal(err)
 	}
 	var sent proto.ConnectParams
 	fa.params("mysql.connect", &sent)
-	if !sent.ConsentRequired || !sent.AcceptUntested || sent.AcceptedVersion != "8.0.36-28" {
+	if !sent.ConsentRequired || !sent.AcceptUntested || sent.AcceptedVersion != "8.4.3" {
 		t.Errorf("sent %+v, want the consent fields", sent)
 	}
 	inv, err := e.st.GetInventory(fa.id)
@@ -80,33 +79,61 @@ func TestConnectTestedAsBefore(t *testing.T) {
 	}
 }
 
-// TestConnectOlderAgentAsksFirst: an agent of another version would store
-// the account before the panel could refuse, so without consent it is not
-// asked at all.
-func TestConnectOlderAgentAsksFirst(t *testing.T) {
+// TestConnectAgentWithoutTheField: an older agent is one whose answer lacks
+// the field, whatever its version. With a tested series the panel cannot
+// tell and asks nothing; with another series consent is needed. An agent of
+// another version that answers tested is tested.
+func TestConnectAgentWithoutTheField(t *testing.T) {
 	e := newEnv(t)
 	e.r.d.Version = "v2"
 	fa := e.agent("db-1", "10.0.0.5")
-	if err := e.st.UpdateProbe(fa.id, proto.ProbeResult{MySQL: proto.MySQLInfo{Installed: true, Version: "8.0.46"}},
+	if err := e.st.UpdateProbe(fa.id, proto.ProbeResult{MySQL: proto.MySQLInfo{Installed: true, Version: "8.4.3"}},
 		"v1", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	fa.reply("mysql.connect", versionAnswer("8.0.46", nil))
+	ctx := context.Background()
 	p := proto.ConnectParams{User: "adm", ConsentRequired: true}
-	_, err := e.r.Connect(context.Background(), fa.id, p)
+	fa.reply("mysql.connect", versionAnswer("8.0.46", boolPtr(true)))
+	if _, err := e.r.Connect(ctx, fa.id, p); err != nil {
+		t.Fatalf("a lagging agent that reports tested: %v", err)
+	}
+	if inv, _ := e.st.GetInventory(fa.id); inv.VersionState != store.VersionTested || inv.Notice() != store.NoticeNone {
+		t.Fatalf("stored %+v, want tested", inv)
+	}
+	fa.reply("mysql.connect", versionAnswer("8.0.46", nil))
+	if _, err := e.r.Connect(ctx, fa.id, p); err != nil {
+		t.Fatalf("no field, tested series: %v", err)
+	}
+	if inv, _ := e.st.GetInventory(fa.id); inv.Notice() != store.NoticeUnconfirmed {
+		t.Fatalf("stored %+v, want unconfirmed", inv)
+	}
+	fa.reply("mysql.connect", versionAnswer("8.4.3", nil))
 	var uv *UntestedVersionError
-	if !errors.As(err, &uv) || !uv.AgentOld || uv.Version != "8.0.46" {
-		t.Fatalf("err = %v, want UntestedVersionError of an older agent", err)
+	if _, err := e.r.Connect(ctx, fa.id, p); !errors.As(err, &uv) || uv.Version != "8.4.3" {
+		t.Fatalf("no field, untested series: err = %v", err)
 	}
-	if n := fa.count("mysql.connect"); n != 0 {
-		t.Fatalf("mysql.connect sent %d times before consent", n)
-	}
-	p.AcceptUntested, p.AcceptedVersion = true, "8.0.46"
-	if _, err := e.r.Connect(context.Background(), fa.id, p); err != nil {
+}
+
+// TestConnectForkNeedsNoConsent: a fork is not something to consent to (the
+// preflight refuses it); it is stored as a fork, and a change to it from a
+// tested version raises the flag.
+func TestConnectForkNeedsNoConsent(t *testing.T) {
+	e := newEnv(t)
+	fa := e.agent("db-1", "10.0.0.5")
+	ctx := context.Background()
+	fa.reply("mysql.inventory", versionAnswer("8.0.42", boolPtr(true)))
+	if _, err := e.r.RefreshInventory(ctx, fa.id); err != nil {
 		t.Fatal(err)
 	}
-	if inv, _ := e.st.GetInventory(fa.id); inv.VersionState != store.VersionUnknown || !inv.Untested() {
-		t.Fatalf("stored %+v, want unknown and marked", inv)
+	fork := versionAnswer("8.0.46-37", boolPtr(false))
+	fork.Status.VersionFork = true
+	fa.reply("mysql.connect", fork)
+	if _, err := e.r.Connect(ctx, fa.id, proto.ConnectParams{User: "adm", ConsentRequired: true}); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := e.st.GetInventory(fa.id)
+	if err != nil || inv.VersionState != store.VersionForked || inv.Notice() != store.NoticeFork || !inv.VersionAlert {
+		t.Fatalf("stored %+v, %v; want a fork with the flag", inv, err)
 	}
 }
 

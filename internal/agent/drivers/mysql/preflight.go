@@ -865,3 +865,13 @@ var lockedGrantSessionText = strings.Join(lockedGrantSession([]string{"pernyataa
 var grantsLockUnreadText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu " +
 	"periksa ulang. Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 " +
 	"(super_read_only), jalankan dalam satu sesi root: " + lockedGrantSessionText + ". " + lockedGrantHalfway
+
+// versionFork reports whether the server is a fork of a release the panel
+// could otherwise use.
+func versionFork(version, comment string) bool {
+	if _, err := ParseVersion(version); err != nil {
+		return false
+	}
+	_, err := supportedVersion(version, comment)
+	return err != nil
+}

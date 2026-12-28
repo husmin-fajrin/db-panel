@@ -379,9 +379,9 @@ type connectForm struct {
 	Port       string // as typed; "" when not given
 	Open       bool   // expand the form (it was just submitted)
 	// Ask: the post was refused for lack of consent to an untested
-	// version; AskVersion and AskAgentOld are what was answered.
-	Ask, AskAgentOld bool
-	AskVersion       string
+	// version; AskVersion is what the agent answered.
+	Ask        bool
+	AskVersion string
 }
 
 // serverView is what a server page shows besides the server itself.
@@ -477,7 +477,7 @@ func (a *app) connectMySQL(w http.ResponseWriter, r *http.Request) {
 		Host: form.Host, Port: port, ConsentRequired: true, AcceptUntested: r.PostFormValue("accept_untested") == "1",
 		AcceptedVersion: monitor.BoundedVersion(r.PostFormValue("accept_version"))})
 	if untested, ok := errors.AsType[*orchestrator.UntestedVersionError](err); ok {
-		form.Ask, form.AskVersion, form.AskAgentOld = true, untested.Version, untested.AgentOld
+		form.Ask, form.AskVersion = true, untested.Version
 		fail(untested.Error())
 		return
 	}
@@ -487,7 +487,7 @@ func (a *app) connectMySQL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The consent to an untested version is part of the record.
-	if v := monitor.BoundedVersion(res.Status.Version); mysqlversion.NeedsNotice(v, res.Status.Tested()) {
+	if v := monitor.BoundedVersion(res.Status.Version); mysqlversion.ConsentNeeded(v, res.Status.VersionTested, res.Status.VersionFork) {
 		detail["accepted_untested_version"] = monitor.ShownVersion(v)
 	}
 	a.audit(r, "mysql_connect", auditServer, srv.ID, detail, auditOK)

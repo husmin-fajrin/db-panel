@@ -133,7 +133,7 @@ type serverRow struct {
 	store.Server
 	Online       bool
 	MySQLVersion string
-	VersionMark  string // P744, "" for a tested version
+	VersionMark  string // "" for a tested version
 	OS           string
 	Status       statusView
 	Local        bool // the panel host: its agent is installed with the panel
@@ -179,12 +179,12 @@ type serverDetailPage struct {
 
 	// MySQL card (paired servers).
 	Inventory store.Inventory // Connected false until "Hubungkan MySQL"
-	// VersionMark is P744 for an untested MySQL version and VersionAgentOld
-	// P742 when the agent could not say; VersionAsk is the connect form's
-	// warning with its tick.
-	VersionMark, VersionAgentOld string
-	VersionAsk                   *connectNotice
-	ShowMySQL                    bool // MySQL is (or may be) installed: offer the account form
+	// VersionMark marks a MySQL version that is not known to be tested;
+	// VersionNote says more for a fork or when the agent cannot say;
+	// VersionAsk is the connect form's notice.
+	VersionMark, VersionNote string
+	VersionAsk               *connectNotice
+	ShowMySQL                bool // MySQL is (or may be) installed: offer the account form
 	// Grants is the panel's advice for the agent's MissingGrants
 	// (grants.Advise): its own statements, each once; T28 once when some
 	// item was dropped; P72 for an account it will not quote (R-192, R87).
@@ -665,9 +665,7 @@ func (a *app) listServers(w http.ResponseWriter, r *http.Request) {
 			a.internalError(w, "get inventory", err)
 			return
 		}
-		if inv.Untested() {
-			row.VersionMark = monitor.TextVersionMark
-		}
+		row.VersionMark = monitor.VersionMark(inv.Notice())
 		v, ok := a.Monitor.View(s.ID)
 		row.Status = newStatusView(s.ID, s.Role, v, ok, now)
 		row.NeedsUpgrade = ok && v.NeedsUpgrade
@@ -867,11 +865,10 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		if since, held := a.Orchestrator.HeldWithoutRow(srv.ID); held {
 			p.HeldNoRow = fmt.Sprintf(textHeldNoRow, fmtDateTime(since))
 		}
-		if p.Inventory.Untested() {
-			p.VersionMark = monitor.TextVersionMark
-			if p.Inventory.VersionState == store.VersionUnknown {
-				p.VersionAgentOld = fmt.Sprintf(monitor.TextVersionAgentOld, srv.Name)
-			}
+		notice := p.Inventory.Notice()
+		p.VersionMark = monitor.VersionMark(notice)
+		if notice == store.NoticeFork || notice == store.NoticeUnconfirmed {
+			p.VersionNote = monitor.VersionWarning(srv.Name, p.Inventory.Version, notice)
 		}
 		p.VersionAsk = a.connectNotice(srv, &p, v.Form)
 		p.Grants = grants.Advise(p.Inventory.MissingGrants, p.Inventory.Account)

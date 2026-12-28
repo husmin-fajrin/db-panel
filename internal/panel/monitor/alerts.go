@@ -568,6 +568,10 @@ var alertRules = []alertRule{
 			if ctx.versionAlert == nil {
 				return false, ""
 			}
+			if ctx.versionAlert.Fork {
+				return true, fmt.Sprintf(TextVersionChangedFork, ctx.versionAlert.Server,
+					ShownVersion(ctx.versionAlert.Version))
+			}
 			return true, fmt.Sprintf(TextVersionChanged, ctx.versionAlert.Server,
 				ShownVersion(ctx.versionAlert.Version), mysqlversion.TestedText())
 		},

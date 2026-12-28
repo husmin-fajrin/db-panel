@@ -99,10 +99,9 @@ func TestTestedVersionSeesNothingNew(t *testing.T) {
 	}
 }
 
-// TestUntestedMarkAndOlderAgent: the mark is on the server page and in the
-// list, also for a tested-looking version the agent calls untested; an
-// older agent's server says why.
-func TestUntestedMarkAndOlderAgent(t *testing.T) {
+// TestUntestedMark: the mark is on the server page and in the list, also
+// for a tested-looking version the agent calls untested.
+func TestUntestedMark(t *testing.T) {
 	e, _, _ := newMySQLEnv(t)
 	c := e.cookie()
 	e.pairedOnline(t, "db-1")
@@ -110,12 +109,70 @@ func TestUntestedMarkAndOlderAgent(t *testing.T) {
 	for _, path := range []string{"/servers/1", "/servers"} {
 		rec := e.do("GET", path, nil, c)
 		wantBody(t, rec, "versi belum diuji")
-		wantNoBody(t, rec, "belum diperbarui ke versi panel")
+		wantNoBody(t, rec, "belum diperbarui")
 	}
-	e.setVersion(t, 1, "8.0.46", store.VersionUnknown)
+}
+
+// TestUnconfirmedVersionWording: an agent that does not say never makes a
+// tested release read "belum diuji", asks no tick, and names the exit.
+func TestUnconfirmedVersionWording(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	f.setView(plannedView())
+	c := e.cookie()
+	e.setVersion(t, 2, "8.0.46", store.VersionUnknown)
+	for _, path := range []string{"/servers/2", "/servers", "/masters/1/promote"} {
+		rec := e.do("GET", path, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantNoBody(t, rec, "belum diuji dengan panel", "versi belum diuji", "accept_untested")
+		if path == "/servers" {
+			wantBody(t, rec, "versi belum bisa dipastikan")
+		} else {
+			wantBody(t, rec, "belum diperbarui, jadi panel belum bisa memastikan", "8.0.46", "Pasang ulang agent")
+		}
+	}
+}
+
+// TestForkNotice: a fork is told what is refused, with no tick and no
+// "you decide".
+func TestForkNotice(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	f.setView(plannedView())
+	c := e.cookie()
+	e.setVersion(t, 2, "8.0.36-28", store.VersionForked)
+	for _, path := range []string{"/servers/2", "/masters/1/promote"} {
+		rec := e.do("GET", path, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantBody(t, rec, "bukan MySQL dari Oracle", "Siapkan sebagai master", "Resync ulang", "akan ditolak")
+		wantNoBody(t, rec, "Anda yang memutuskan", "accept_untested")
+	}
+}
+
+// TestConnectFormWarnsBeforeTheFirstPost: an untested series the probe
+// shows is warned of, with a required tick, before anything is typed; a
+// tested one is not, whatever the agent's version, and neither is a server
+// the agent already called tested.
+func TestConnectFormWarnsBeforeTheFirstPost(t *testing.T) {
+	const tick = `name="accept_untested" value="1" required`
+	e, _, _ := newMySQLEnv(t)
+	c := e.cookie()
+	e.pairedOnline(t, "db-1")
+	probe := func(version string) {
+		t.Helper()
+		if err := e.st.UpdateProbe(1, proto.ProbeResult{MySQL: proto.MySQLInfo{Installed: true, Version: version}},
+			"v-lama", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe("8.4.3")
 	rec := e.do("GET", "/servers/1", nil, c)
-	wantBody(t, rec, "versi belum diuji", "Agent di db-1 belum diperbarui ke versi panel",
-		`name="accept_untested" value="1"`, `name="accept_version" value="8.0.46"`)
+	wantBody(t, rec, "versi 8.4.3 belum diuji", tick, `name="accept_version" value="8.4.3"`)
+	probe("8.0.46-0ubuntu0.24.04.4")
+	rec = e.do("GET", "/servers/1", nil, c)
+	wantNoBody(t, rec, "belum diuji", "accept_untested", "belum diperbarui")
+	e.setVersion(t, 1, "8.0.46", store.VersionTested)
+	probe("8.4.3") // upgraded on disk, the running server not yet read
+	rec = e.do("GET", "/servers/1", nil, c)
+	wantNoBody(t, rec, "belum diuji", "accept_untested")
 }
 
 // TestConfirmPagesWarnOfUntested: planned promote, emergency promote and

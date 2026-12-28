@@ -126,6 +126,9 @@ type MySQLStatus struct {
 	// VersionTested says whether this is an Oracle MySQL of a tested series;
 	// nil from an agent that does not report it. Read it through Tested.
 	VersionTested *bool `json:"version_tested,omitempty"`
+	// VersionFork: not Oracle's MySQL (the preflight refuses it). false also
+	// from an agent that does not report it.
+	VersionFork bool `json:"version_fork,omitempty"`
 }
 
 // Tested reports whether the server is known to run a tested version;

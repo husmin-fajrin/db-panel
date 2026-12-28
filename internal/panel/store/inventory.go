@@ -40,23 +40,22 @@ const (
 	VersionTested      = "tested"   // the agent reports a tested version
 	VersionUntested    = "untested" // the agent reports an untested one
 	VersionUnknown     = "unknown"  // the agent does not report it
+	VersionForked      = "fork"     // the agent reports a fork
 )
 
-// Untested reports whether the server is marked "versi belum diuji".
-func (inv Inventory) Untested() bool {
-	// Only the agent's answer decides; the version string is read only to
-	// leave out a server the panel cannot use at all.
-	return inv.Connected && (inv.VersionState == VersionUntested || inv.VersionState == VersionUnknown) &&
-		mysqlversion.NeedsNotice(inv.Version, false)
-}
+// Untested reports whether the server's page and list carry a mark.
+func (inv Inventory) Untested() bool { return inv.Notice() != NoticeNone }
 
 // VersionAlert is one server whose version changed to an untested one.
-type VersionAlert struct{ Server, Version string }
+type VersionAlert struct {
+	Server, Version string
+	Fork            bool
+}
 
 // VersionAlerts returns, per server whose version_untested alert is due,
 // its name and version.
 func (s *Store) VersionAlerts() (map[int64]VersionAlert, error) {
-	rows, err := s.db.Query(`SELECT i.server_id, s.name, i.version FROM mysql_inventory i
+	rows, err := s.db.Query(`SELECT i.server_id, s.name, i.version, i.version_state FROM mysql_inventory i
 		JOIN servers s ON s.id = i.server_id WHERE i.version_alert != 0 AND i.connected != 0`)
 	if err != nil {
 		return nil, fmt.Errorf("version alerts: %w", err)
@@ -66,9 +65,11 @@ func (s *Store) VersionAlerts() (map[int64]VersionAlert, error) {
 	for rows.Next() {
 		var id int64
 		var a VersionAlert
-		if err := rows.Scan(&id, &a.Server, &a.Version); err != nil {
+		var state string
+		if err := rows.Scan(&id, &a.Server, &a.Version, &state); err != nil {
 			return nil, fmt.Errorf("version alerts: %w", err)
 		}
+		a.Fork = state == VersionForked
 		out[id] = a
 	}
 	return out, rows.Err()
@@ -157,4 +158,33 @@ func (s *Store) GetInventory(serverID int64) (Inventory, error) {
 		return Inventory{}, err
 	}
 	return inv, nil
+}
+
+// What a page says about a connected server's version (Inventory.Notice).
+const (
+	NoticeNone        = ""
+	NoticeUntested    = "untested"    // Oracle MySQL the panel is not tested with
+	NoticeFork        = "fork"        // not Oracle's MySQL: refused by the preflight
+	NoticeUnconfirmed = "unconfirmed" // the agent cannot say
+)
+
+// Notice is what is to be said about the server's version. Only the agent's
+// answer calls a version tested; without one, the version string can only
+// show that a series is untested.
+func (inv Inventory) Notice() string {
+	if !inv.Connected || !mysqlversion.NeedsNotice(inv.Version, false) {
+		return NoticeNone
+	}
+	switch inv.VersionState {
+	case VersionUntested:
+		return NoticeUntested
+	case VersionForked:
+		return NoticeFork
+	case VersionUnknown:
+		if inv.Version != "" && !mysqlversion.IsTested(inv.Version) {
+			return NoticeUntested
+		}
+		return NoticeUnconfirmed
+	}
+	return NoticeNone
 }

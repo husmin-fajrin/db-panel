@@ -23,25 +23,26 @@ func TestInventoryVersionState(t *testing.T) {
 	if err != nil || got.VersionState != VersionUntested || !got.VersionAlert {
 		t.Fatalf("stored state %q alert %v, %v", got.VersionState, got.VersionAlert, err)
 	}
-	// A tested-looking string the agent calls untested is marked.
-	if !got.Untested() {
-		t.Error("8.0.36-28 reported untested: not marked")
-	}
 	for _, c := range []struct {
 		state, version string
 		connected      bool
-		want           bool
+		want           string
 	}{
-		{VersionTested, "8.0.46", true, false},
-		{VersionUnknown, "8.0.46", true, true},
-		{VersionNotRecorded, "8.0.46", true, false},
-		{VersionNotRecorded, "8.4.3", true, false}, // the panel does not judge a string
-		{VersionUntested, "8.4.3", false, false},
-		{VersionUntested, "10.11.6-MariaDB", true, false},
+		{VersionTested, "8.0.46", true, NoticeNone},
+		// A tested-looking string the agent calls untested is marked.
+		{VersionUntested, "8.0.36-28", true, NoticeUntested},
+		{VersionForked, "8.0.36-28", true, NoticeFork},
+		// No field: a tested series cannot be told, another one is untested.
+		{VersionUnknown, "8.0.46", true, NoticeUnconfirmed},
+		{VersionUnknown, "", true, NoticeUnconfirmed},
+		{VersionUnknown, "8.4.3", true, NoticeUntested},
+		{VersionNotRecorded, "8.4.3", true, NoticeNone},
+		{VersionUntested, "8.4.3", false, NoticeNone},
+		{VersionUntested, "10.11.6-MariaDB", true, NoticeNone},
 	} {
 		i := Inventory{Connected: c.connected, Version: c.version, VersionState: c.state}
-		if i.Untested() != c.want {
-			t.Errorf("Untested(%q, %q, connected %v) = %v, want %v", c.state, c.version, c.connected, !c.want, c.want)
+		if got := i.Notice(); got != c.want {
+			t.Errorf("Notice(%q, %q, connected %v) = %q, want %q", c.state, c.version, c.connected, got, c.want)
 		}
 	}
 	alerts, err := st.VersionAlerts()

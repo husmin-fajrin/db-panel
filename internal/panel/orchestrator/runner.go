@@ -384,20 +384,11 @@ func (r *Runner) Connect(ctx context.Context, serverID int64, p proto.ConnectPar
 	if !p.ConsentRequired {
 		return r.inventoryCall(ctx, serverID, "mysql.connect", p)
 	}
-	old, probed, err := r.olderAgent(serverID)
-	if err != nil {
-		return proto.ConnectResult{}, err
-	}
-	// An agent of another version stores the account before the panel can
-	// see what it runs, and cannot say that it is tested: ask first.
-	if old && !p.AcceptUntested && mysqlversion.NeedsNotice(probed, false) {
-		return proto.ConnectResult{}, &UntestedVersionError{Version: probed, AgentOld: true}
-	}
 	res, _, err := r.inventoryCallChecked(ctx, serverID, "mysql.connect", p, func(res proto.ConnectResult) error {
-		v := monitor.BoundedVersion(res.Status.Version)
-		if res.NotSaved || mysqlversion.NeedsNotice(v, res.Status.Tested()) &&
+		v, st := monitor.BoundedVersion(res.Status.Version), res.Status
+		if res.NotSaved || mysqlversion.ConsentNeeded(v, st.VersionTested, st.VersionFork) &&
 			(!p.AcceptUntested || !mysqlversion.SameRelease(p.AcceptedVersion, v)) {
-			return &UntestedVersionError{Version: v, AgentOld: old}
+			return &UntestedVersionError{Version: v}
 		}
 		return nil
 	})

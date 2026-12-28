@@ -1057,3 +1057,25 @@ func TestReopenedAlertEarlierPendingOrFailed(t *testing.T) {
 		}
 	})
 }
+
+// TestVersionUntestedSentOnce: one message per change, however long the
+// alert stays open.
+func TestVersionUntestedSentOnce(t *testing.T) {
+	r := newRig(t)
+	r.configure()
+	srv := r.server("DB-1")
+	id := r.open(monitor.KindVersionUntested, srv, "versi berubah")
+	for range 5 {
+		r.pass()
+		r.clk.Add(6 * time.Hour)
+	}
+	if got := r.texts(); len(got) != 1 {
+		t.Fatalf("messages = %q, want one", got)
+	}
+	r.close(id)
+	r.clk.Add(2 * time.Minute) // a recovery waits before it is sent
+	r.pass()
+	if got := r.texts(); len(got) != 2 {
+		t.Fatalf("messages = %q, want the recovery too", got)
+	}
+}

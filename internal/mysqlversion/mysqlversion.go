@@ -68,6 +68,18 @@ func NeedsNotice(version string, tested bool) bool {
 	return ok
 }
 
+// ConsentNeeded reports whether connecting a server needs the operator's
+// consent to its version. tested is the agent's answer, nil when it gave
+// none: then only a series that is not tested is known to be untested. A
+// fork needs none: the panel refuses to replicate it, so there is nothing
+// to decide.
+func ConsentNeeded(version string, tested *bool, fork bool) bool {
+	if fork || !NeedsNotice(version, tested != nil && *tested) {
+		return false
+	}
+	return tested != nil || version != "" && !IsTested(version)
+}
+
 // SameRelease reports whether two version strings name the same release
 // number; what follows a "-" is the packaging.
 func SameRelease(a, b string) bool {

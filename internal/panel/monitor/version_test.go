@@ -45,6 +45,24 @@ func TestVersionUntestedAlertOnceThenCleared(t *testing.T) {
 	}
 }
 
+// TestVersionAlertOfAFork: the alert of a fork names what is refused and
+// promises nothing.
+func TestVersionAlertOfAFork(t *testing.T) {
+	r := newRig(t)
+	id := r.server("db-1")
+	r.agent(id, true, proto.HealthSnapshot{MySQLOK: true}).attach()
+	if err := r.st.SetInventory(store.Inventory{ServerID: id, Connected: true, Version: "8.0.46-37",
+		VersionState: store.VersionForked, VersionAlert: true, UpdatedAt: r.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.tick()
+	got := r.alerts(id, KindVersionUntested)
+	if len(got) != 1 || !strings.Contains(got[0].Message, "bukan MySQL dari Oracle") ||
+		!strings.Contains(got[0].Message, "Siapkan sebagai master") || strings.Contains(got[0].Message, "memutuskan") {
+		t.Fatalf("alerts = %+v", got)
+	}
+}
+
 func TestBoundedVersion(t *testing.T) {
 	got := BoundedVersion("8.4.3\r\n<b>" + strings.Repeat("é", 100))
 	if len(got) > maxShownVersion || strings.ContainsAny(got, "\r\n") || !strings.HasPrefix(got, "8.4.3") {

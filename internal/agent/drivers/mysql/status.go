@@ -121,6 +121,7 @@ func Status(ctx context.Context, db *sql.DB) (proto.MySQLStatus, error) {
 		st.Series = d.Series
 	}
 	tested := versionTested(st.Version, vars["version_comment"])
+	st.VersionFork = versionFork(st.Version, vars["version_comment"])
 	st.VersionTested = &tested
 	if id, err := strconv.ParseUint(vars["server_id"], 10, 32); err == nil {
 		st.ServerID = uint32(id)
