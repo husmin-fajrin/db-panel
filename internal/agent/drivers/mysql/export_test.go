@@ -1922,3 +1922,14 @@ func SetCandidateHolderRead(f func(context.Context, *sql.DB) (uint64, string, bo
 	candidateHolderRead = f
 	return func() { candidateHolderRead = old }
 }
+
+// HiddenFromAgent is what the agent's sandbox hides from it.
+func HiddenFromAgent() []string { return slices.Clone(hiddenFromAgent) }
+
+// SetHiddenFromAgent replaces that list; it returns the function that
+// restores it.
+func SetHiddenFromAgent(l []string) (restore func()) {
+	old := hiddenFromAgent
+	hiddenFromAgent = l
+	return func() { hiddenFromAgent = old }
+}

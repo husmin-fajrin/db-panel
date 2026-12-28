@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,10 @@ func TestStartLockStockSystemdUnitsLocked(t *testing.T) {
 		// Oracle's RPM and APT units: $MYSQLD_OPTS from an EnvironmentFile
 		// that is absent or holds comments only.
 		{"oracle, no env file", "/usr/sbin/mysqld", unitShow("mysql", "/usr/sbin/mysqld", "/usr/sbin/mysqld $MYSQLD_OPTS",
-			"EnvironmentFiles="+env+"-absent (ignore_errors=yes)"), ""},
+			"EnvironmentFiles=/etc/sysconfig/mysql (ignore_errors=yes)", "EnvironmentFiles=/etc/mysql/mysqld (ignore_errors=yes)"), ""},
+		// A readable file that sets nothing that matters.
+		{"other env file", "/usr/sbin/mysqld", unitShow("mysql", "/usr/sbin/mysqld", "/usr/sbin/mysqld $MYSQLD_OPTS",
+			"EnvironmentFiles=/etc/os-release (ignore_errors=yes)"), ""},
 		{"oracle, comment-only env file", "/usr/sbin/mysqld", unitShow("mysql", "/usr/sbin/mysqld", "/usr/sbin/mysqld $MYSQLD_OPTS",
 			"EnvironmentFiles="+env+" (ignore_errors=yes)"), ""},
 		// RHEL's own mysql-server.
@@ -137,5 +141,60 @@ func TestStartLockUnitDefaultsFileRead(t *testing.T) {
 	h.unit = unitShow("mysql", bin, bin+" --defaults-file=/etc/my.cnf $MYSQLD_OPTS")
 	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked || st.Reason != "" {
 		t.Errorf("%+v, want locked", st)
+	}
+}
+
+// TestStartLockUnitHiddenEnvFileNotLocked: an optional EnvironmentFile the
+// agent's own sandbox hides is not "absent": systemd may read it.
+func TestStartLockUnitHiddenEnvFileNotLocked(t *testing.T) {
+	const bin = "/usr/sbin/mysqld"
+	check := func(file, ignore string) {
+		t.Helper()
+		h, _ := unitHost(t, bin, "mysql")
+		h.unit = unitShow("mysql", bin, bin+" $MYSQLD_OPTS", "EnvironmentFiles="+file+" (ignore_errors="+ignore+")")
+		st := mysql.StartLockStatus(context.Background(), h, false)
+		if st.Locked || !strings.Contains(st.Reason, "tidak bisa diperiksa ("+file+" tidak terlihat oleh agent") ||
+			!strings.HasSuffix(st.Reason, "memeriksa `systemctl show mysql.service`") {
+			t.Errorf("%s: %+v", file, st)
+		}
+	}
+	for _, dir := range []string{"/root", "/home/x", "/run/user/0", "/var/run/user/0", "/tmp", "/var/tmp"} {
+		check(dir+"/dbpanel-absent.env", "yes")
+	}
+	check("/root/dbpanel-absent.env", "no")
+	// A link from a place the agent sees into one it does not.
+	dir := t.TempDir()
+	t.Cleanup(mysql.SetHiddenFromAgent([]string{filepath.Join(dir, "hidden")}))
+	if err := os.Symlink(filepath.Join(dir, "hidden"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	check(filepath.Join(dir, "link", "mysql.env"), "yes")
+}
+
+// TestHiddenFromAgentMatchesUnit: the list of what the agent cannot see is
+// what its own unit's hardening hides. A change there must change the list.
+func TestHiddenFromAgentMatchesUnit(t *testing.T) {
+	b, err := os.ReadFile("../../../../scripts/systemd/dbpanel-agent.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	set := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") {
+			set[k] = v
+		}
+	}
+	if set["ProtectHome"] != "yes" || set["PrivateTmp"] != "yes" {
+		t.Errorf("ProtectHome=%q PrivateTmp=%q; hiddenFromAgent assumes yes and yes", set["ProtectHome"], set["PrivateTmp"])
+	}
+	want = []string{"/home", "/root", "/run/user", "/tmp", "/var/tmp"}
+	for _, k := range []string{"InaccessiblePaths", "TemporaryFileSystem", "BindPaths", "BindReadOnlyPaths", "RootDirectory", "RootImage"} {
+		if v, ok := set[k]; ok {
+			t.Errorf("%s=%s hides or replaces files from the agent; teach hiddenFromAgent", k, v)
+		}
+	}
+	if got := mysql.HiddenFromAgent(); !slices.Equal(got, want) {
+		t.Errorf("hidden = %q, want %q", got, want)
 	}
 }

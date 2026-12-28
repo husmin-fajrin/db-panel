@@ -1287,8 +1287,11 @@ pin lama belum tersimpan, pekerjaannya gagal dengan "server ini sudah master dan
 bisa ditulis, tetapi penulisan pin baru atau penghapusan kunci atau pin lama
 belum tentu tersimpan ke disk. Periksa disk server ini. Bila listrik padam,
 kunci atau pin lama bisa muncul lagi dan server ini bisa menjadi baca-saja.
-Tekan tombol Ulangi untuk menyelesaikan promote; bila kunci lama muncul lagi,
-jalankan sudo dbpanel agent unlock-master di server ini. Sebab: <sebab>".
+Tekan tombol "Ulangi dari tahap ini" untuk menyelesaikan promote; bila kunci
+lama muncul lagi, jalankan sudo dbpanel agent unlock-master di server ini. Bila
+tombol itu sudah tidak ada, pin replica lama muncul lagi, dan sesudahnya tidak
+ada server lain yang dijadikan master, jalankan sudo dbpanel agent set-role
+master di server ini. Sebab: <sebab>".
 
 Di bawah kunci promote sebuah kandidat (bukan kunci `lock-master`),
 `unlock-master` bertanya dulu: "Server ini dikunci untuk promote kandidat
@@ -4542,7 +4545,10 @@ systemctl daemon-reload`", "Jalankan `sudo systemctl unset-environment
 sudah diubah tetapi belum dimuat: "unit <unit> sudah berubah di disk tetapi
 belum dimuat systemd, jadi belum pasti MySQL membaca kunci start saat
 menyala. Jalankan `sudo systemctl daemon-reload`". Bila unit, variabelnya
-atau EnvironmentFile-nya tidak bisa dibaca: "cara systemd menyalakan <unit>
+atau EnvironmentFile-nya tidak bisa dibaca (termasuk berkas yang tidak ada bagi
+agent karena letaknya di `/root`, `/home`, `/run/user`, `/tmp` atau `/var/tmp`,
+yang disembunyikan `ProtectHome` dan `PrivateTmp` pada unit agent; sebabnya
+ditulis "<berkas> tidak terlihat oleh agent (ProtectHome/PrivateTmp)"): "cara systemd menyalakan <unit>
 tidak bisa diperiksa (<sebab>), jadi belum pasti MySQL membaca kunci start
 saat menyala; minta administrator server memeriksa `systemctl show <unit>`".
 Agent memeriksa lagi semenit sekali.

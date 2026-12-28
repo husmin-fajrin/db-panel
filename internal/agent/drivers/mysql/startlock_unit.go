@@ -54,6 +54,15 @@ const textStartUnitEnv = "menyetel %s di lingkungannya"
 // textStartUnitRoot is P895: the setting and its value.
 const textStartUnitRoot = "memakai %s=%s"
 
+// hiddenFromAgent are the places the agent's own unit hides from it
+// (scripts/systemd/dbpanel-agent.service: ProtectHome=yes, PrivateTmp=yes),
+// while systemd reads them for MySQL. TestHiddenFromAgentMatchesUnit keeps
+// the two together.
+var hiddenFromAgent = append(slices.Clone(protectedHomePrefixes), "/tmp", "/var/tmp")
+
+// textStartUnitHidden is P898, the cause in P884: the file.
+const textStartUnitHidden = "%s tidak terlihat oleh agent (ProtectHome/PrivateTmp)"
+
 // unitTimeout bounds the two systemctl questions.
 const unitTimeout = 10 * time.Second
 
@@ -288,6 +297,11 @@ func unitVars(manager, environment string, files []string) (map[string]unitVar, 
 			return nil, fmt.Errorf("EnvironmentFile %s tidak bisa diurai", f)
 		}
 		b, err := readEnvFile(name)
+		// What the agent's sandbox hides looks absent to it: that is
+		// unreadable, never "no file".
+		if errors.Is(err, fs.ErrNotExist) && hidden(name) {
+			return nil, fmt.Errorf(textStartUnitHidden, name)
+		}
 		if errors.Is(err, fs.ErrNotExist) && ignore == "yes)" {
 			continue
 		}
@@ -317,6 +331,48 @@ func unitVars(manager, environment string, files []string) (map[string]unitVar, 
 		}
 	}
 	return vars, nil
+}
+
+// hidden reports whether path, its symlinks followed one by one (the rest
+// may not exist), lies at or under a hiddenFromAgent entry. A path that
+// cannot be followed counts as hidden.
+func hidden(path string) bool {
+	path = filepath.Clean(path)
+	for range 40 {
+		at, rest := "/", strings.TrimPrefix(path, "/")
+		followed := false
+		for rest != "" && !followed {
+			var name string
+			name, rest, _ = strings.Cut(rest, "/")
+			at = filepath.Join(at, name)
+			if slices.Contains(hiddenFromAgent, at) {
+				return true
+			}
+			fi, err := os.Lstat(at)
+			if errors.Is(err, fs.ErrNotExist) {
+				// Nothing to follow below this: only the names are left.
+				return slices.ContainsFunc(hiddenFromAgent, func(p string) bool { return strings.HasPrefix(path, p+"/") })
+			}
+			if err != nil {
+				return true
+			}
+			if fi.Mode()&fs.ModeSymlink == 0 {
+				continue
+			}
+			to, err := os.Readlink(at)
+			if err != nil {
+				return true
+			}
+			if !filepath.IsAbs(to) {
+				to = filepath.Join(filepath.Dir(at), to)
+			}
+			path, followed = filepath.Join(to, rest), true
+		}
+		if !followed {
+			return false
+		}
+	}
+	return true
 }
 
 // readEnvFile reads a regular file of at most maxEnvFile bytes.
