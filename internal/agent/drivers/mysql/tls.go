@@ -567,6 +567,14 @@ func readHeldTLS(ctx context.Context, db *sql.DB) (map[string]string, error) {
 	return held, rows.Err()
 }
 
+// tlsResetStmts are tlsNames' RESET PERSIST statements, written out so that
+// the scan of RESET PERSIST statements reads each variable.
+var tlsResetStmts = map[string]string{
+	"ssl_ca":   "RESET PERSIST IF EXISTS ssl_ca",
+	"ssl_cert": "RESET PERSIST IF EXISTS ssl_cert",
+	"ssl_key":  "RESET PERSIST IF EXISTS ssl_key",
+}
+
 // restoreTLSSettings takes back what a SET PERSIST of the install left, and
 // sets the GLOBAL values of before again. An error says what is not seen to
 // be as before. The statements' own errors are not the answer (measured on
@@ -591,7 +599,7 @@ func restoreTLSSettings(ctx context.Context, db *sql.DB, before tlsSettings) err
 		case had:
 			db.ExecContext(ctx, "SET PERSIST "+name+" = ?", want)
 		default:
-			db.ExecContext(ctx, "RESET PERSIST IF EXISTS "+name)
+			db.ExecContext(ctx, tlsResetStmts[name])
 		}
 		changed = true
 	}
