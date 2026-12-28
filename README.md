@@ -430,10 +430,13 @@ selain Ubuntu 24.04 belum diuji, dan panel tidak memberi peringatan untuk itu.
 Selengkapnya, termasuk Percona, MariaDB, dan batas MySQL 9, ada di panduan
 [Versi MySQL yang belum diuji](#versi-mysql-yang-belum-diuji).
 
-Agent yang belum diperbarui tidak bisa mengatakan apakah versinya sudah diuji;
-panel lalu menulis: "Agent di <server> belum diperbarui, jadi panel belum bisa
-memastikan apakah MySQL versi <versi> di sana sudah diuji. Untuk memastikannya,
-perbarui agent di server itu (Pasang ulang agent di halaman server)."
+Agent yang belum diperbarui tidak bisa mengatakan apakah versinya sudah diuji.
+Untuk seri 8.0 dan 9.7 (atau bila versinya tidak terbaca) panel lalu menulis
+peringatan di bawah ini; untuk seri lain, misalnya 8.4 atau 9.0, yang tampil
+peringatan "belum diuji" dengan centang persetujuan. "Agent di <server> belum
+diperbarui, jadi panel belum bisa memastikan apakah MySQL versi <versi> di
+sana sudah diuji. Untuk memastikannya, perbarui agent di server itu (Pasang
+ulang agent di halaman server)."
 
 ### Hubungkan MySQL
 
@@ -9300,8 +9303,8 @@ Untuk seri lain, agent lama tetap membuat server ditandai "versi belum diuji". B
 
 - Percona (dikenali dari keterangan versinya) bisa disambungkan tanpa centang, dan ditandai "versi belum diuji": "MySQL di <server> versi <versi> bukan MySQL dari Oracle (turunan seperti Percona). Panel ini dibuat untuk MySQL dari Oracle: di server itu Siapkan sebagai master, Buat replika ke server itu, Resync ulang, dan Bangun ulang akan ditolak." Bila berubah menjadi turunan sesudah diuji, peringatannya: "MySQL di <server> sekarang versi <versi>, bukan MySQL dari Oracle (turunan seperti Percona). Panel ini dibuat untuk MySQL dari Oracle: di server itu Siapkan sebagai master, Buat replika ke server itu, Resync ulang, dan Bangun ulang akan ditolak."
 - Percona di luar seri 8.0 dan 9.7 bisa meminta centang versi belum diuji sebelum pertama kali tersambung, karena panel belum tahu itu Percona. Teks turunan baru tampil sesudah tersambung.
-- Turunan lain yang tidak menyebut dirinya di keterangan versi tidak bisa dikenali.
-- MariaDB dan MySQL di bawah 8.0.26 tidak didukung. Panel tidak memberi tanda "belum diuji" untuk keduanya; Siapkan master dan Buat replika menolaknya dengan "versi MySQL tidak didukung (butuh Oracle MySQL 8.0.26 ke atas)".
+- Batas: panel hanya mengenali turunan yang keterangan versinya memuat "percona" atau "mariadb". Produk turunan MySQL lain yang melaporkan versi 8.0.x atau 9.7.x diperlakukan seperti MySQL biasa, tanpa peringatan apa pun. Pastikan sendiri produk apa yang berjalan di server itu.
+- MariaDB dan MySQL di bawah 8.0.26 tidak didukung, dan panel tidak memberi tanda "belum diuji" untuk keduanya. MariaDB, dan MySQL sebelum 8.0.22, sudah gagal di **Hubungkan MySQL** dengan galat mentah dari server (misalnya saat membaca gtid_executed atau status replika); akunnya tidak disimpan. MySQL 8.0.22 sampai 8.0.25 bisa tersambung, tetapi Siapkan master dan Buat replika menolaknya dengan "versi MySQL tidak didukung (butuh Oracle MySQL 8.0.26 ke atas)". Apa pun galatnya, artinya sama: panel ini tidak mendukung server tersebut.
 
 #### Batas yang diketahui untuk MySQL 9
 
@@ -9312,9 +9315,9 @@ Untuk seri lain, agent lama tetap membuat server ditandai "versi belum diuji". B
 
 #### Pasang MySQL 9.7 lewat panel
 
-Pemasangan ini belum pernah dibuktikan dengan memasang paket sungguhan. Yang diperiksa baru daftar isi repositori resmi MySQL. Di Ubuntu 24.04, 9.7 diambil dari repositori itu, yang tidak punya paket arm64. Cara paling aman: pasang MySQL sendiri, hubungkan di halaman server, lalu klik **Ulangi** pada pekerjaan Buat replika. Teks lengkap penolakannya ada di README, bagian "Buat replika".
+Pemasangan ini belum pernah dibuktikan dengan memasang paket sungguhan. Yang diperiksa baru daftar isi repositori resmi MySQL. Di Ubuntu 24.04, 9.7 diambil dari repositori itu, yang tidak punya paket arm64. Cara paling aman: pasang MySQL sendiri di server tujuan, lalu hubungkan di halaman servernya (**Hubungkan MySQL**). Bila belum memulai apa pun, sesudah itu buka halaman master, klik **Buat replika**, dan pilih server tersebut. Bila pekerjaan Buat replika sudah gagal di tahap Pasang MySQL, buka pekerjaan itu dan klik **Ulangi dari tahap ini**. Teks lengkap penolakannya ada di README, bagian "Buat replika".
 
-- "MySQL tidak dipasang: panel tidak bisa memasang MySQL ...": repositori resmi tidak melayani arsitektur atau rilis sistem operasi server itu. Pasang MySQL secara manual, hubungkan di halaman server (**Hubungkan MySQL**), lalu klik **Ulangi**.
+- "MySQL tidak dipasang: panel tidak bisa memasang MySQL ...": repositori resmi tidak melayani arsitektur atau rilis sistem operasi server itu. Pasang MySQL secara manual, hubungkan di halaman server (**Hubungkan MySQL**), lalu klik **Ulangi dari tahap ini** pada pekerjaan yang gagal.
 - "MySQL tidak dipasang: mysql-community-server di repositori server ini ...": repositori di server itu menawarkan seri lain. Jalankan perintah yang disebut di teksnya, lalu klik **Ulangi**. Bila tetap begitu, pasang manual seperti di atas. Sesudah penolakan ini repositori MySQL tetap terpasang di server itu, tanpa paket server.
 - Bila apt menolak paket mysql-apt-config karena versi yang terpasang lebih baru, perintah sudo apt-get purge mysql-apt-config lalu **Ulangi** diharapkan menyelesaikannya (belum dicoba).
 - "... belum bisa memasang MySQL 9.7 ...": agent di server tujuan belum diperbarui. Pilih **Pasang ulang agent** di halaman server, lalu klik **Ulangi**.
