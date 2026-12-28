@@ -1326,13 +1326,14 @@ func TestSetRoleMasterRefusedWhileConfigLocked(t *testing.T) {
 // TestForgetReplicaCLI: "agent forget-replica HOST" removes the host from
 // the replicas-seen file and its entries from the standing promote lock's
 // readable replicas, saying how many lock entries went; a host recorded
-// nowhere is said so. It never needs MySQL.
+// nowhere is said so. With MySQL unreadable it says so and goes on, so a
+// dead master keeps this exit.
 func TestForgetReplicaCLI(t *testing.T) {
 	dir := t.TempDir()
 	seen := filepath.Join(t.TempDir(), "replicas-seen")
 	oldSeen, oldHost := cliSeenPath, cliMySQLHost
 	cliSeenPath = seen
-	cliMySQLHost = func(string) (mysql.Host, error) { t.Error("forget-replica opened MySQL"); return nil, errors.New("no") }
+	cliMySQLHost = func(string) (mysql.Host, error) { return nil, errors.New("mysqld mati") }
 	t.Cleanup(func() { cliSeenPath, cliMySQLHost = oldSeen, oldHost })
 	run := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
@@ -1357,6 +1358,9 @@ func TestForgetReplicaCLI(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "replika 10.0.0.3 dihapus dari daftar replika (2 entri kunci promosi ikut dihapus)") ||
 		!strings.Contains(out, "Penjaga kunci promosi tidak lagi menunggu 10.0.0.3") {
 		t.Errorf("forget-replica = %d, %q, %q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "Perhatian: MySQL server ini tidak bisa dibaca (mysqld mati), jadi tidak diperiksa apakah 10.0.0.3 masih tersambung ke server ini.") {
+		t.Errorf("unreadable MySQL not said: %q", errOut)
 	}
 	if ok, err := mysql.ReplicaSeen(seen, "10.0.0.3"); ok || err != nil {
 		t.Errorf("10.0.0.3 still seen: %v, %v", ok, err)

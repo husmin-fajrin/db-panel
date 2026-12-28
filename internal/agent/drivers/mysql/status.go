@@ -312,6 +312,48 @@ func binlogDumpHosts(ctx context.Context, db *sql.DB) ([]string, error) {
 	return hosts, nil
 }
 
+// errNoProcess: without PROCESS the processlist shows only the session's
+// own threads, so an empty answer proves nothing.
+var errNoProcess = errors.New("akun MySQL agent tidak punya hak PROCESS, jadi daftar sambungan tidak terlihat penuh")
+
+// ReplicaConnected reports whether a Binlog Dump thread on h's MySQL comes
+// from host now (matchAddr, as for a promote candidate). A list that cannot
+// be read, or that the account cannot see in full, is an error: never "not
+// connected".
+func ReplicaConnected(ctx context.Context, h Host, host string) (bool, error) {
+	db, err := h.Open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	hosts, err := binlogDumpHosts(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(hosts, func(e string) bool { return strings.EqualFold(e, host) }) {
+		return true, nil
+	}
+	if len(hosts) > 0 {
+		if _, ok := matchAddr(ctx, host, hosts); ok {
+			return true, nil
+		}
+	}
+	grants, err := showGrants(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range grants {
+		if m := globalGrant.FindStringSubmatch(strings.TrimSpace(g)); m != nil {
+			for _, p := range strings.Split(m[1], ",") {
+				if p = strings.TrimSpace(p); p == "PROCESS" || p == "ALL PRIVILEGES" || p == "ALL" {
+					return false, nil
+				}
+			}
+		}
+	}
+	return false, errNoProcess
+}
+
 // replicaPorts lists the ports (1..65535, each once, sorted) the replicas
 // of this server reported (SHOW REPLICAS, column Port).
 func replicaPorts(ctx context.Context, db *sql.DB) ([]int, error) {

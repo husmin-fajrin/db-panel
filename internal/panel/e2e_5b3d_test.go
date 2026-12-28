@@ -885,9 +885,11 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 		return m.db.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND IN ('Binlog Dump GTID', 'Binlog Dump')").
 			Scan(&n) == nil && n == 1
 	})
+	// --ya: every test server shares one host, so ra's dump thread comes
+	// from the host forgotten and the command would ask.
 	var out, errOut strings.Builder
 	seams, _ := nodeCLISeams(m)
-	if rc := agent.RunCLIWith([]string{"forget-replica", host, "--dir", m.agent.dir}, strings.NewReader(""), &out, &errOut, seams); rc != 0 {
+	if rc := agent.RunCLIWith([]string{"forget-replica", host, "--ya", "--dir", m.agent.dir}, strings.NewReader(""), &out, &errOut, seams); rc != 0 {
 		t.Fatalf("forget-replica %s exited %d\n%s\n%s", host, rc, out.String(), errOut.String())
 	}
 

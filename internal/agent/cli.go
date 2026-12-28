@@ -54,9 +54,11 @@ const usage = `Penggunaan:
                                                          hanya hapus kunci promosi lama atau kunci
                                                          lock-master, sesudah bertanya; --ya: tanpa
                                                          pertanyaan
-  dbpanel agent forget-replica <host> [--dir DIR]        hapus replika dari daftar replika dan dari kunci
+  dbpanel agent forget-replica <host> [--dir DIR] [--ya] hapus replika dari daftar replika dan dari kunci
                                                          promosi yang sedang berdiri (host:port juga
                                                          diterima; portnya diabaikan)
+                                                         replika yang masih tersambung: ditanya dulu
+                                                         (--ya: tanpa pertanyaan)
   dbpanel agent forget-replica-port {<port>|semua} [--dir DIR]
                                                          hapus port dari daftar port replika; semua hanya
                                                          menghapus port yang terbukti tidak dipakai, dan menghapus tanda daftar port
@@ -143,7 +145,8 @@ type CLISeams struct {
 	// Syslog writes one line to the system log.
 	Syslog func(line string) error
 	// MySQLHost is the agent's MySQL in a --dir, for the commands that open
-	// a connection to it (lock-master, unlock-master). Nil: the machine's.
+	// a connection to it (lock-master, unlock-master, forget-replica). Nil: the
+	// machine's.
 	MySQLHost func(dir string) (mysql.Host, error)
 	// SeenPath and SeenPortsPath are the replicas-seen and replica-ports
 	// files forget-replica and forget-replica-port edit. Empty: the
@@ -196,7 +199,7 @@ func RunCLIWith(args []string, in io.Reader, stdout, stderr io.Writer, seams CLI
 		case "unlock-master":
 			return mainUnlockMaster(args[1:], in, stdout, stderr)
 		case "forget-replica":
-			return mainForgetReplica(args[1:], stdout, stderr)
+			return mainForgetReplica(args[1:], in, stdout, stderr)
 		case "forget-replica-port":
 			return mainForgetReplicaPort(args[1:], stdout, stderr)
 		case "version":
@@ -1845,18 +1848,96 @@ const (
 // unlockMasterDone is what unlock-master says once MySQL is open (C7).
 const unlockMasterDone = "MySQL server ini bisa ditulis lagi, dan tetap begitu sesudah MySQL di-restart."
 
+// The question of forget-replica about a replica connected now (R-120).
+const (
+	// textForgetConnectedAsk is P899, %[1]s the host.
+	textForgetConnectedAsk = "%[1]s masih tersambung ke server ini dan membaca binary log-nya sekarang. Bila dilupakan, " +
+		"penjaga kunci promosi tidak lagi menunggunya padahal ia masih mengikuti server ini, dan selama tersambung agent " +
+		"bisa mencatatnya lagi. Bila replika itu memang tidak dipakai lagi, sebaiknya batalkan, hentikan dulu " +
+		"replikasinya (Lepas replika di panel, atau sebagai root MySQL di replika itu: STOP REPLICA; RESET REPLICA ALL;), " +
+		"lalu jalankan perintah ini lagi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan: "
+	// textForgetCancelled is P900.
+	textForgetCancelled = "Dibatalkan; daftar replika dan kunci promosi tidak diubah."
+	// textForgetConnectedYa is P901, what --ya bypasses: the host.
+	textForgetConnectedYa = "Perhatian: %s masih tersambung ke server ini dan membaca binary log-nya; tetap dilupakan " +
+		"karena --ya. Selama tersambung, agent bisa mencatatnya lagi di daftar replika."
+	// textForgetUnread is P902: the cause, then the host twice.
+	textForgetUnread = "Perhatian: MySQL server ini tidak bisa dibaca (%v), jadi tidak diperiksa apakah %s masih " +
+		"tersambung ke server ini. Perintah tetap diteruskan. Pastikan %s tidak menerima tulisan aplikasi."
+)
+
+// forgetReadWait bounds forget-replica's look at MySQL: a server that does
+// not answer must not take the exit away.
+var forgetReadWait = 10 * time.Second
+
+// replicaConnectedNow asks the MySQL of the agent in dir whether host reads
+// its binary log now.
+func replicaConnectedNow(dir, host string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), forgetReadWait)
+	defer cancel()
+	h, err := cliMySQLHost(dir)
+	if err != nil {
+		return false, err
+	}
+	return mysql.ReplicaConnected(ctx, h, host)
+}
+
+// parseForgetReplicaArgs parses "<host> [--dir DIR] [--ya]", the flags
+// before or after the host.
+func parseForgetReplicaArgs(args []string, stderr io.Writer) (dir, host string, yes, ok bool) {
+	fs := newFlagSet("agent forget-replica", stderr)
+	d := fs.String("dir", config.DefaultDir, "direktori konfigurasi agent")
+	y := fs.Bool("ya", false, "tanpa pertanyaan")
+	if err := fs.Parse(args); err != nil {
+		return "", "", false, false
+	}
+	if fs.NArg() == 0 {
+		fs.Usage()
+		return "", "", false, false
+	}
+	host = fs.Arg(0)
+	if err := fs.Parse(fs.Args()[1:]); err != nil {
+		return "", "", false, false
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return "", "", false, false
+	}
+	return *d, host, *y, true
+}
+
 // mainForgetReplica is "agent forget-replica HOST": host leaves the
 // replicas-seen file and the readable replicas of the standing promote
-// lock, whose guard then no longer waits for it. It is local only: the
-// panel has no command for it.
-func mainForgetReplica(args []string, stdout, stderr io.Writer) int {
-	dir, host, ok := parsePinArgs("agent forget-replica", args, stderr)
+// lock, whose guard then no longer waits for it. A host that reads this
+// server's binary log now is forgotten only after "ya" or --ya; with MySQL
+// unreadable the command says so and goes on. It is local only: the panel
+// has no command for it.
+func mainForgetReplica(args []string, in io.Reader, stdout, stderr io.Writer) int {
+	dir, host, yes, ok := parseForgetReplicaArgs(args, stderr)
 	if !ok {
 		return 2
 	}
+	// Its texts carry names and errors from outside.
+	stdout, stderr = terminalWriter{stdout}, terminalWriter{stderr}
 	// host:port as an alert names it: the host is what is recorded.
 	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
 		host = h
+	}
+	switch connected, err := replicaConnectedNow(dir, host); {
+	case err != nil:
+		fmt.Fprintf(stderr, textForgetUnread+"\n", err, host, host)
+	case connected && yes:
+		fmt.Fprintf(stderr, textForgetConnectedYa+"\n", host)
+	case connected:
+		fmt.Fprintf(stdout, textForgetConnectedAsk, host)
+		answer, err := newPromptReader(in).line()
+		if err != nil {
+			fmt.Fprintln(stdout)
+		}
+		if err != nil || strings.TrimSpace(answer) != "ya" {
+			fmt.Fprintln(stdout, textForgetCancelled)
+			return 1
+		}
 	}
 	p, _ := mysql.LoadPins(dir) // the lock does not depend on the role or source pins
 	n, err := p.ForgetLockHost(host)

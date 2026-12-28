@@ -1581,9 +1581,22 @@ promosi yang sedang berdiri, di server master:
 ```sh
 sudo dbpanel agent forget-replica 10.0.0.7        # semua port host itu; nama dibandingkan tanpa beda huruf besar-kecil
 sudo dbpanel agent forget-replica 10.0.0.7:3306   # sama; port dari peringatan diabaikan
+sudo dbpanel agent forget-replica 10.0.0.7 --ya   # tanpa pertanyaan bila replikanya masih tersambung
 sudo dbpanel agent forget-replica-port 3307       # hapus satu port dari daftar port replika
 sudo dbpanel agent forget-replica-port semua      # hapus port yang terbukti tidak dipakai, dan tanda penuhnya
 ```
+
+Bila host itu **masih tersambung** ke server ini dan membaca binary log-nya
+saat perintah dijalankan, `forget-replica` bertanya dulu. Jawaban selain `ya`
+membatalkan dan tidak mengubah apa pun; `--ya` melewati pertanyaan itu. Teksnya:
+
+- Pertanyaan: "`<host>` masih tersambung ke server ini dan membaca binary log-nya sekarang. Bila dilupakan, penjaga kunci promosi tidak lagi menunggunya padahal ia masih mengikuti server ini, dan selama tersambung agent bisa mencatatnya lagi. Bila replika itu memang tidak dipakai lagi, sebaiknya batalkan, hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di replika itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan perintah ini lagi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan:"
+- Dibatalkan: "Dibatalkan; daftar replika dan kunci promosi tidak diubah."
+- Dengan `--ya`: "Perhatian: `<host>` masih tersambung ke server ini dan membaca binary log-nya; tetap dilupakan karena --ya. Selama tersambung, agent bisa mencatatnya lagi di daftar replika."
+
+Bila MySQL server ini tidak bisa dibaca (misalnya master yang mati), perintah
+tidak bertanya: ia mengatakannya lalu tetap diteruskan, jadi jalan keluar ini
+selalu ada: "Perhatian: MySQL server ini tidak bisa dibaca (`<sebab>`), jadi tidak diperiksa apakah `<host>` masih tersambung ke server ini. Perintah tetap diteruskan. Pastikan `<host>` tidak menerima tulisan aplikasi."
 
 Panel tidak punya padanannya. `forget-replica` tidak membuka kunci sendiri:
 penjaga kunci membaca kandidat lagi pada pemeriksaan berikutnya (paling lama
