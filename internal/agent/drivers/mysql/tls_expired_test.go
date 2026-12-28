@@ -1,6 +1,7 @@
 package mysql_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/tls"
@@ -292,5 +293,114 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 	r = dispatch(t, inst.Host(), "mysql.tlsRequest", struct{}{})
 	if r.OK || strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved) {
 		t.Errorf("a failure once the settings are saved = %+v", r)
+	}
+}
+
+// hostWith is a Host whose admin login fails (openErr), or whose Layout
+// names another data directory than the running server's (dataDir).
+type hostWith struct {
+	mysql.Host
+	openErr error
+	dataDir string
+}
+
+func (h hostWith) Open(ctx context.Context) (*sql.DB, error) {
+	if h.openErr != nil {
+		return nil, h.openErr
+	}
+	return h.Host.Open(ctx)
+}
+
+func (h hostWith) Layout() mysql.Layout {
+	l := h.Host.Layout()
+	if h.dataDir != "" {
+		l.DataDir = h.dataDir
+	}
+	return l
+}
+
+// TestTLSSaveStateUnknown: whether the certificate settings are saved has
+// three answers. A state that cannot be read is neither: the failure says
+// that what a restart does is not known, and nothing else about it.
+func TestTLSSaveStateUnknown(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	tlsCheckUser(t, db)
+	ca := am2NewCA(t)
+	cert, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	decode[proto.TLSInstallResult](t, dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(cert, ca, "127.0.0.1")))
+
+	// A request for a new key that fails.
+	pending := filepath.Join(mysql.TLSDir(inst.Layout()), "server.key.new")
+	os.Remove(pending)
+	if err := os.MkdirAll(filepath.Join(pending, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fails := func(what string, h mysql.Host, unsaved, unknown bool) {
+		t.Helper()
+		r := dispatch(t, h, "mysql.tlsRequest", struct{}{})
+		if r.OK {
+			t.Fatalf("%s: tlsRequest wrote its key over a directory", what)
+		}
+		m := r.Error.Message
+		if strings.Contains(m, proto.PhraseNewCertUnsaved) != unsaved || strings.Contains(m, proto.PhraseCertSaveUnknown) != unknown {
+			t.Errorf("%s: want unsaved %v, unknown %v: %s", what, unsaved, unknown, m)
+		}
+	}
+	fails("saved", inst.Host(), false, false)
+	// The running server's data directory is where mysqld-auto.cnf is.
+	real := inst.Layout().DataDir
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Mkdir(alias, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(alias, "dbpanel-tls", "server.key.new", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, db, "SET PERSIST ssl_ca = "+sqlLiteral(filepath.Join(alias, "dbpanel-tls", "mysql-ca.crt")),
+		"SET PERSIST ssl_cert = "+sqlLiteral(filepath.Join(alias, "dbpanel-tls", "server.crt")),
+		"SET PERSIST ssl_key = "+sqlLiteral(filepath.Join(alias, "dbpanel-tls", "server.key")))
+	if _, err := os.Lstat(filepath.Join(alias, "mysqld-auto.cnf")); err == nil {
+		t.Fatal("the alias has its own mysqld-auto.cnf")
+	}
+	pendingAlias := hostWith{Host: inst.Host(), dataDir: alias}
+	if r := dispatch(t, pendingAlias, "mysql.tlsRequest", struct{}{}); r.OK ||
+		strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved) || strings.Contains(r.Error.Message, proto.PhraseCertSaveUnknown) {
+		t.Errorf("another data directory in the layout: %+v", r)
+	}
+	execAll(t, db, "SET PERSIST ssl_ca = "+sqlLiteral(filepath.Join(real, "dbpanel-tls", "mysql-ca.crt")),
+		"SET PERSIST ssl_cert = "+sqlLiteral(filepath.Join(real, "dbpanel-tls", "server.crt")),
+		"SET PERSIST ssl_key = "+sqlLiteral(filepath.Join(real, "dbpanel-tls", "server.key")))
+
+	fails("no admin login", hostWith{Host: inst.Host(), openErr: mysql.ErrNotConnected}, false, true)
+
+	cnf := filepath.Join(real, "mysqld-auto.cnf")
+	b, err := os.ReadFile(cnf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, spoil := range map[string]func() error{
+		"not JSON": func() error { return os.WriteFile(cnf, []byte("{"), 0o640) },
+		"a symlink": func() error {
+			os.Remove(cnf)
+			return os.Symlink(filepath.Join(alias, "elsewhere"), cnf)
+		},
+		"over the cap": func() error {
+			os.Remove(cnf)
+			return os.WriteFile(cnf, make([]byte, 1<<20+1), 0o640)
+		},
+	} {
+		if err := spoil(); err != nil {
+			t.Fatal(err)
+		}
+		fails(what, inst.Host(), false, true)
+	}
+	// No file: nothing is saved.
+	if err := os.Remove(cnf); err != nil {
+		t.Fatal(err)
+	}
+	fails("no file", inst.Host(), true, false)
+	if err := os.WriteFile(cnf, b, 0o640); err != nil {
+		t.Fatal(err)
 	}
 }

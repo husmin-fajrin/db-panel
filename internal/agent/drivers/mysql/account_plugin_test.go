@@ -233,9 +233,8 @@ func loginNoTLS(t *testing.T, inst *testmysql.Instance, user, password string) e
 
 // TestCheckAccountRefusedByOtherRow: an anonymous row with the old plugin
 // takes the server's own logins under the check login's name. 9.x answers
-// 1524 for it (measured): the check login's own row is fine, so it is not
-// blamed, and dropping the other row is what helps. 8.0 has the plugin,
-// refuses the password (1045) and judges the '%' row's stored hash.
+// 1524 for it, 8.0 refuses the password (1045): both judge the '%' row's
+// stored hash, which is the row the peers log in to.
 func TestCheckAccountRefusedByOtherRow(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	db := rootDB(t, inst)
@@ -250,12 +249,20 @@ func TestCheckAccountRefusedByOtherRow(t *testing.T) {
 	}
 	res := ensureLogin(t, r, plPw)
 	want := proto.EnsureCheckAccountResult{LoginOK: true, CapturedBy: "''@'localhost'"}
-	if series != "8.0" {
-		want = proto.EnsureCheckAccountResult{PluginRefused: true}
-	}
 	if res != want {
 		t.Errorf("anonymous row beside a good login = %+v, want %+v", res, want)
 	}
+	// Another password than the row's: the login's own fault, proven.
+	if res := ensureLogin(t, r, "sandi-lain-9"); res != (proto.EnsureCheckAccountResult{}) {
+		t.Errorf("wrong password behind the anonymous row = %+v", res)
+	}
+	// A row whose password cannot be checked cannot be proven.
+	execAll(t, db, "UPDATE mysql.user SET plugin = 'authentication_ldap_simple' WHERE user = 'dbpanel_cek'", "FLUSH PRIVILEGES")
+	want = proto.EnsureCheckAccountResult{CapturedBy: "''@'localhost'", PluginRefused: series != "8.0"}
+	if res := ensureLogin(t, r, plPw); res != want {
+		t.Errorf("unprovable behind the anonymous row = %+v, want %+v", res, want)
+	}
+	execAll(t, db, "UPDATE mysql.user SET plugin = 'caching_sha2_password' WHERE user = 'dbpanel_cek'", "FLUSH PRIVILEGES")
 	execAll(t, db, "DROP USER ''@'localhost'")
 	if res := ensureLogin(t, r, plPw); res != (proto.EnsureCheckAccountResult{LoginOK: true}) {
 		t.Errorf("after the other row is dropped = %+v", res)
@@ -279,4 +286,31 @@ func oldPlugin(t *testing.T, db *sql.DB, user string) {
 	t.Helper()
 	execAll(t, db, "UPDATE mysql.user SET plugin = 'mysql_native_password', authentication_string = "+
 		"'*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' WHERE user = "+sqlLiteral(user), "FLUSH PRIVILEGES")
+}
+
+// TestSelectiveCopyAnonymousOldRow: a selective replica keeps its own
+// accounts through the first copy (only the panel's are dropped and the
+// check login made again), so an anonymous row with the old plugin stays
+// and takes the server's own logins. The new login is good: it has to be
+// accepted, or the job can never finish.
+func TestSelectiveCopyAnonymousOldRow(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	_, series := instanceVersion(t, inst)
+	if series == "8.0" {
+		execAll(t, db, "CREATE USER ''@'localhost' IDENTIFIED WITH mysql_native_password BY 'lain'")
+	} else {
+		execAll(t, db, "CREATE USER ''@'localhost'")
+		oldPlugin(t, db, "")
+	}
+	r := newPinRig(t, inst.Host(), pinDir(t, "replica", ""))
+	want := proto.EnsureCheckAccountResult{LoginOK: true, CapturedBy: "''@'localhost'"}
+	for _, copyNo := range []string{"first copy", "Buat replika dari awal"} {
+		if err := mysql.CleanCopyAccounts(context.Background(), db, plPw); err != nil {
+			t.Fatal(err)
+		}
+		if res := ensureLogin(t, r, plPw); res != want {
+			t.Errorf("%s: %+v, want %+v", copyNo, res, want)
+		}
+	}
 }

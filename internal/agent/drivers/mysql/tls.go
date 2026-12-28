@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -552,19 +553,36 @@ func (r *rotation) undo() error {
 }
 
 // tlsSaved reports whether a restart of MySQL would load the files of
-// TLSDir(l): mysqld-auto.cnf holds all three settings with those paths.
+// TLSDir(l): mysqld-auto.cnf, in the data directory the running server
+// names, holds all three settings with those paths. No file is nothing
+// saved: a server that never stored a value has none (measured on 8.0.46
+// and 9.7.4). Anything else that keeps the file from being read is an
+// error: the answer is then unknown, not "not saved".
 // performance_schema.persisted_variables is not read: after a SET PERSIST
 // that could not write the file it shows the value all the same (measured
-// on 8.0.46 and 9.7.4). A file that cannot be read is not saved.
-func tlsSaved(l Layout) bool {
-	b, err := readTail(filepath.Join(l.DataDir, autoCnfFile), autoCnfMax+1)
-	if err != nil || len(b) > autoCnfMax {
-		return false
+// on both).
+func tlsSaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
+	var datadir string
+	if err := db.QueryRowContext(ctx, "SELECT @@global.datadir").Scan(&datadir); err != nil {
+		return false, fmt.Errorf("baca datadir: %w", err)
+	}
+	if datadir == "" {
+		return false, errors.New("datadir MySQL kosong")
+	}
+	path := filepath.Join(datadir, autoCnfFile)
+	b, err := readTail(path, autoCnfMax+1)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("baca %s: %w", path, err)
+	case len(b) > autoCnfMax:
+		return false, fmt.Errorf("baca %s: lebih dari %d byte", path, autoCnfMax)
 	}
 	// Sections of stored variables, by name; "Version" is not one.
 	var file map[string]json.RawMessage
-	if json.Unmarshal(b, &file) != nil {
-		return false
+	if err := json.Unmarshal(b, &file); err != nil {
+		return false, fmt.Errorf("baca %s: %w", path, err)
 	}
 	stored := map[string]string{}
 	for _, raw := range file {
@@ -573,45 +591,65 @@ func tlsSaved(l Layout) bool {
 			continue
 		}
 		for _, name := range []string{"ssl_ca", "ssl_cert", "ssl_key"} {
-			var v autoCnfVar
-			if r, ok := section[name]; ok && json.Unmarshal(r, &v) == nil {
-				stored[name] = v.Value
+			r, ok := section[name]
+			if !ok {
+				continue
 			}
+			var v autoCnfVar
+			if err := json.Unmarshal(r, &v); err != nil {
+				return false, fmt.Errorf("baca %s di %s: %w", name, path, err)
+			}
+			stored[name] = v.Value
 		}
 	}
 	want := installedVars(l)
-	return stored["ssl_ca"] == want.ca.String && stored["ssl_cert"] == want.cert.String && stored["ssl_key"] == want.key.String
+	return stored["ssl_ca"] == want.ca.String && stored["ssl_cert"] == want.cert.String && stored["ssl_key"] == want.key.String, nil
 }
 
 // tlsUnsaved reports whether MySQL behind db is set to the panel's files
-// while a restart would load something else.
-func tlsUnsaved(ctx context.Context, db *sql.DB, l Layout) bool {
+// while a restart would load something else. An error is "unknown".
+func tlsUnsaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 	vars, err := readTLSVars(ctx, db)
-	return err == nil && vars == installedVars(l) && !tlsSaved(l)
+	if err != nil || vars != installedVars(l) {
+		return false, err
+	}
+	saved, err := tlsSaved(ctx, db, l)
+	return err == nil && !saved, err
 }
 
-// withUnsavedTLS puts the warning in front of the failure of a certificate
-// command while tlsUnsaved holds, whichever attempt left it so: the panel
-// words the job from it, and nothing else remembers an earlier attempt's.
-// The state comes first, as the message may be cut at its end. A MySQL that
-// cannot be asked leaves cause as it is.
+// withUnsavedTLS puts in front of the failure of a certificate command
+// what a restart of MySQL would do, when that is not what the failure says
+// by itself: tlsUnsaved holds, whichever attempt left it so, or it could not
+// be asked. The panel words the job from it, and nothing else remembers an
+// earlier attempt's. The state comes first, as the message may be cut at its
+// end.
 func withUnsavedTLS(ctx context.Context, h Host, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tlsCheckTimeout)
 	defer cancel()
+	unsaved := false
 	db, err := openAdmin(ctx, h)
-	if err != nil {
+	if err == nil {
+		defer db.Close()
+		unsaved, err = tlsUnsaved(ctx, db, h.Layout())
+	}
+	var msg, why string
+	switch {
+	case err != nil:
+		msg = "agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL sudah tersimpan, jadi " +
+			proto.PhraseCertSaveUnknown + ". Sebab: "
+		if !strings.Contains(cause.Error(), err.Error()) {
+			why = " (pemeriksaan: " + err.Error() + ")"
+		}
+	case unsaved:
+		msg = "MySQL sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan, jadi " +
+			proto.PhraseNewCertUnsaved + ". Sebab: "
+	default:
 		return cause
 	}
-	defer db.Close()
-	if !tlsUnsaved(ctx, db, h.Layout()) {
-		return cause
-	}
-	msg := "MySQL sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan, jadi " +
-		proto.PhraseNewCertUnsaved + ". Sebab: "
 	if pe, ok := errors.AsType[*commands.ParamError](cause); ok {
-		return &commands.ParamError{Msg: msg + pe.Msg}
+		return &commands.ParamError{Msg: msg + pe.Msg + why}
 	}
-	return fmt.Errorf("%s%w", msg, cause)
+	return fmt.Errorf("%s%w%s", msg, cause, why)
 }
 
 // installedVars are ssl_ca, ssl_cert and ssl_key pointing at the files of
@@ -895,9 +933,9 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, 
 		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
 			cause, strings.Join(problems, "; "))
 	}
-	if tlsUnsaved(ctx, db, l) {
-		// What is back is the certificate an earlier attempt kept:
-		// withUnsavedTLS says so, and it is not the old one.
+	if unsaved, err := tlsUnsaved(ctx, db, l); unsaved || err != nil {
+		// What is back may be the certificate an earlier attempt kept:
+		// withUnsavedTLS says what is known, and it is not "the old one".
 		return fmt.Errorf("pasang sertifikat MySQL gagal: %w", cause)
 	}
 	return fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause)

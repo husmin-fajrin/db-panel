@@ -87,7 +87,7 @@ func (d *Driver) ensureCheckAccount(ctx context.Context, h Host, password string
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
-	if !res.LoginOK && !res.NoTLS && !res.PluginRefused {
+	if !res.LoginOK && !res.NoTLS {
 		if err := judgeCapturedLogin(ctx, db, password, &res); err != nil {
 			return proto.EnsureCheckAccountResult{}, err
 		}
@@ -101,7 +101,9 @@ func (d *Driver) ensureCheckAccount(ctx context.Context, h Host, password string
 // upgraded from 5.x have one) or a narrower row of the name is matched
 // before checkUserName@'%', and the refusal says nothing about '%', which is
 // the row the peers log in to. A login this call just made has the password;
-// an existing one is checked against its stored hash. When the hash cannot
+// an existing one is checked against its stored hash. The refusal may be for
+// the other row's password (1045) or for its plugin (1524, on 9.x for a row
+// upgraded in place). When the hash cannot
 // be checked, LoginOK stays false and CapturedBy names the row.
 func judgeCapturedLogin(ctx context.Context, db *sql.DB, password string, res *proto.EnsureCheckAccountResult) error {
 	var user, host string
@@ -115,7 +117,7 @@ func judgeCapturedLogin(ctx context.Context, db *sql.DB, password string, res *p
 	}
 	captured := quoteString(user) + "@" + quoteString(host)
 	if res.Created {
-		res.LoginOK, res.CapturedBy = true, captured
+		res.LoginOK, res.CapturedBy, res.PluginRefused = true, captured, false
 		return nil
 	}
 	var plugin, locked, expired string
@@ -125,6 +127,8 @@ func judgeCapturedLogin(ctx context.Context, db *sql.DB, password string, res *p
 		return fmt.Errorf("baca akun %s: %w", checkUserName, err)
 	}
 	match, known := storedPasswordMatches(plugin, stored, password)
+	// A checked password settles it, whatever the other row was refused for.
+	res.PluginRefused = res.PluginRefused && !known
 	switch {
 	case !known:
 		res.CapturedBy = captured

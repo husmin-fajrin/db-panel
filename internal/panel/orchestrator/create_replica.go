@@ -1125,18 +1125,17 @@ const (
 		"'dbpanel_cek'@'%%'; lalu langsung Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di " +
 		"Tindakan lanjutan). Replika yang tersambung menerima perubahan itu lewat replikasi; bila replikasi server ini " +
 		"belum tersambung, jalankan Buat replika dari awal untuk server ini sesudahnya."
-	// textCheckLoginPluginRefused is P848, a login refused for the plugin of
-	// an account that is not the check login's own row, on the master.
-	textCheckLoginPluginRefused = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak ada, " +
-		"padahal akun 'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan MySQL " +
-		"tidak diketahui; sebagai root MySQL di server itu jalankan SELECT user, host, plugin FROM mysql.user; lalu " +
-		"DROP USER akun lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password"
-	// textCheckLoginPluginRefusedReplica is P849, the same on a replica.
-	textCheckLoginPluginRefusedReplica = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak " +
-		"ada, padahal akun 'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan " +
-		"MySQL tidak diketahui; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server ini. Bila " +
-		"tetap sama, di server master sebagai root MySQL jalankan SELECT user, host, plugin FROM mysql.user; lalu DROP " +
-		"USER akun lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password, lalu Buat replika dari awal"
+	// textCheckLoginPluginRefused is P858, a login refused with error 1524
+	// whose password could not be proven either, on the master.
+	textCheckLoginPluginRefused = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak ada " +
+		"di MySQL itu, dan sandi akun 'dbpanel_cek'@'%' tidak bisa diperiksa agent; di master ini sebagai root MySQL " +
+		"jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; supaya login itu dibuat lagi dengan caching_sha2_password"
+	// textCheckLoginPluginRefusedReplica is P859, the same on a replica.
+	textCheckLoginPluginRefusedReplica = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun " +
+		"tidak ada di MySQL itu, dan sandi akun 'dbpanel_cek'@'%' tidak bisa diperiksa agent; jangan mengubah akun di " +
+		"replika. Di server master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu Siapkan ulang " +
+		"di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan), lalu jalankan Buat replika dari " +
+		"awal untuk server ini"
 	// textCheckLoginNoTLS is P712.
 	textCheckLoginNoTLS = "MySQL di sana belum menawarkan TLS"
 )

@@ -209,6 +209,10 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 	}
 	newKept := "pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi " + proto.PhraseNewCertKept + ". Sebab: x"
 	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
+	unknown := "agent tidak bisa memeriksa, jadi " + proto.PhraseCertSaveUnknown + ". Sebab: x"
+	const unknownThird = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
+		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
+		"sebelum Ulangi berhasil."
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
 	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
@@ -221,6 +225,7 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 			"Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.")},
 		"new certificate kept":    {newKept, want(label+newKept, keptThird)},
 		"new certificate unsaved": {unsaved, want(label+unsaved, unsavedThird)},
+		"saved state unknown":     {unknown, want(label+unknown, unknownThird)},
 		"unsaved and not back":    {unsaved + "; " + notBack, want(label+unsaved+"; "+notBack, unsavedThird)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -863,6 +868,10 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 	notBack := "pasang sertifikat MySQL gagal: MySQL menolak; " + proto.PhraseOldCertNotBack + " (kembalikan berkas: x)"
 	newKept := "pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi " + proto.PhraseNewCertKept + ". Sebab: x"
 	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
+	unknown := "agent tidak bisa memeriksa, jadi " + proto.PhraseCertSaveUnknown + ". Sebab: x"
+	const unknownThird = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
+		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
+		"sebelum Ulangi berhasil."
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
 	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
@@ -879,6 +888,8 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 			exactly(wantP530(label+newKept, keptThird))},
 		"new certificate unsaved": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", unsaved) },
 			exactly(wantP530(label+unsaved, unsavedThird))},
+		"saved state unknown": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", unknown) },
+			exactly(wantP530(label+unknown, unknownThird))},
 		"client certificates": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", refusal) }, exactly(label + refusal + ". " + wantP532)},
 		"many accounts": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", longRefusal) },
 			func(t *testing.T, got string) { wantContains(t, got, "pengguna@10.0.0.9", wantP532) }},

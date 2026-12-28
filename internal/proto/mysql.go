@@ -292,7 +292,8 @@ type EnsureCheckAccountResult struct {
 	NativePlugin  bool `json:"native_plugin,omitempty"`
 	PluginMissing bool `json:"plugin_missing,omitempty"`
 	// PluginRefused: the login was refused because the server lacks the
-	// plugin of the account it matched, which is not this login's row.
+	// plugin of the account it matched, which is not this login's row, and
+	// the password of this login's row could not be proven either.
 	PluginRefused bool `json:"plugin_refused,omitempty"`
 }
 
@@ -519,6 +520,9 @@ const (
 	PhraseClientCertAccounts = "memakai sertifikat klien yang diperiksa MySQL"
 	PhraseNewCertKept        = "MySQL tetap memakai sertifikat baru"
 	PhraseNewCertUnsaved     = "memulai ulang MySQL sebelum pemasangan berhasil bisa membuatnya memakai sertifikat lama lagi"
+	// PhraseCertSaveUnknown: whether the certificate settings are saved
+	// could not be read.
+	PhraseCertSaveUnknown = "apa yang terjadi bila MySQL dimulai ulang belum diketahui"
 )
 
 // TLSInstallResult is the answer to mysql.tlsInstall.

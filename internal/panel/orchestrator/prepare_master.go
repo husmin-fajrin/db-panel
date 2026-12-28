@@ -78,6 +78,11 @@ const (
 	textCertNewUnsaved = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
 		"jangan mulai ulang MySQL di server itu sebelum Ulangi berhasil, karena sertifikat lama (bisa yang sudah habis " +
 		"masa berlakunya) bisa dipakai lagi."
+	// textCertSaveUnknown is P857, the third sentence when the agent could
+	// not check whether the certificate settings are saved.
+	textCertSaveUnknown = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
+		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
+		"sebelum Ulangi berhasil."
 	// textClientCert is P532, after the agent's words naming the accounts.
 	textClientCert = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu " +
 		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
@@ -160,6 +165,8 @@ func (jr *jobRun) masterCertError(cause error) error {
 	// The restart warning first: it is what must not be lost.
 	case strings.Contains(said, proto.PhraseNewCertUnsaved):
 		third = textCertNewUnsaved
+	case strings.Contains(said, proto.PhraseCertSaveUnknown):
+		third = textCertSaveUnknown
 	case strings.Contains(said, proto.PhraseOldCertNotBack):
 		third = textCertNotBack
 	case strings.Contains(said, proto.PhraseNewCertKept):
