@@ -9954,7 +9954,12 @@ berurutan:
   salinan dari master."; **Setujui** meminta kata sandi dan nama setiap
   database itu diketik, lalu agent membuangnya tanpa binary log
   (`sql_log_bin=0`, riwayat GTID replika tidak berubah) dan memuat salinan
-  master. Pertahanan ini melindungi dari salah klik dan konfirmasi basi,
+  master. **Setujui** (jenis apa pun) hanya berlaku untuk permintaan yang
+  ditampilkan halaman saat tombolnya ditekan. Bila permintaan pekerjaan itu
+  sudah berubah sejak halaman dibuka, ditolak dengan "Permintaan persetujuan
+  pekerjaan ini sudah berubah sejak halaman dibuka, jadi tidak ada yang
+  disetujui. Baca permintaan yang sekarang di halaman pekerjaan ini (muat
+  ulang halaman bila perlu), lalu setujui lagi bila sesuai." Pertahanan ini melindungi dari salah klik dan konfirmasi basi,
   bukan dari panel yang disusupi: panel seperti itu tetap bisa
   memerintahkan pembuangan.
 - Pin sumber menyimpan nama, dan pembangunan ulang menyambung ke nama itu.

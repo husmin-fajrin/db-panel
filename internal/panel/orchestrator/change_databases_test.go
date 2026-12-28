@@ -586,7 +586,7 @@ func TestAddExistingWaitsBoundToHash(t *testing.T) {
 	// spelling.
 	replicaHas(r, "a", "rekap", "Rekap2")
 	mark := r.mark()
-	if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	e.waitFor("the second wait", func() bool { return len(e.jobState(id).AddExisting) == 2 })
@@ -611,14 +611,14 @@ func TestApproveAddExistingNeedsTypedNames(t *testing.T) {
 	_, r, id := waitingAddExisting(t, e)
 	mark := r.mark()
 	const wrong = "Nama database yang diketik tidak cocok dengan daftar; ketik nama setiap database persis"
-	if err := e.r.Approve(id, JobAck{TypedDatabases: []string{"rekap"}}); !errors.Is(err, ErrJobNeedsConfirm) {
+	if err := approveShown(e.r, id, JobAck{TypedDatabases: []string{"rekap"}}); !errors.Is(err, ErrJobNeedsConfirm) {
 		t.Fatalf("Approve without a token = %v, want ErrJobNeedsConfirm", err)
 	}
 	if err := e.r.Retry(id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {
 		t.Fatalf("Retry without a token = %v, want ErrJobNeedsConfirm", err)
 	}
 	for _, typed := range [][]string{nil, {""}, {"Rekap"}, {"rekap", "lain"}, {"lain"}, {"rekap2"}} {
-		err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: typed})
+		err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: typed})
 		if err == nil || err.Error() != wrong {
 			t.Fatalf("Approve typing %q = %v, want %q", typed, err, wrong)
 		}
@@ -631,7 +631,7 @@ func TestApproveAddExistingNeedsTypedNames(t *testing.T) {
 		t.Fatalf("refused approvals reached the replica: %v", got)
 	}
 
-	if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{" rekap "}}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{" rekap "}}); err != nil {
 		t.Fatalf("Approve with the typed name: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -647,7 +647,7 @@ func TestAddExistingDropsBeforeDump(t *testing.T) {
 	e := newEnv(t)
 	_, r, id := waitingAddExisting(t, e)
 	mark := r.mark()
-	if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -678,7 +678,7 @@ func TestAddExistingRetryRechecks(t *testing.T) {
 	r.job("mysql.dumpFrom", func(j *jobs.Job, _ json.RawMessage) (any, error) {
 		return nil, errors.New("koneksi ke master terputus")
 	})
-	if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap"}}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
@@ -712,7 +712,7 @@ func TestAddExistingRetryRechecks(t *testing.T) {
 	e.waitJob(id, store.JobWaiting)
 	wantNoDrop(t, r, mark)
 
-	if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap2", "rekap"}}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{"rekap2", "rekap"}}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -865,7 +865,7 @@ func TestRemoveDatabasesWithoutDropRefusedOnCandidate(t *testing.T) {
 	// Setujui of a waiting one: refused, still waiting, nothing sent.
 	const waitingJob = "d0b0d0b0d0b0d0b0d0b0d0b0d0b0d0b2"
 	e.storeOldJob(waitingJob, KindRemoveDatabases, g.c.id, g.topo.ID, removeDatabasesStepNames(), st, 0, store.JobWaiting)
-	err = e.r.Approve(waitingJob, JobAck{})
+	err = approveShown(e.r, waitingJob, JobAck{})
 	if !errors.Is(err, ErrCandidateLoad) || err.Error() != wantP110(id, what) {
 		t.Fatalf("Setujui of a waiting Lepas database = %v\nwant %q", err, wantP110(id, what))
 	}

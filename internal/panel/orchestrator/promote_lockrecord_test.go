@@ -1064,7 +1064,7 @@ func TestApproveLoadRefusedWhileLockRecordStands(t *testing.T) {
 				t.Fatal(err)
 			}
 			mark, mmark := r.mark(), m.mark()
-			err = e.r.Approve(id, tc.ack)
+			err = approveShown(e.r, id, tc.ack)
 			ls, ok := errors.AsType[*LockStandsError](err)
 			if want := wantT15b(tc.what, planted); !ok || ls.Code != "load" || ls.JobID != planted || err.Error() != want {
 				t.Fatalf("Approve = %v (%T), want %q", err, err, want)
@@ -1088,7 +1088,7 @@ func TestApproveLoadRefusedWhileLockRecordStands(t *testing.T) {
 				st.LockTriedAt, st.LockDeadline = &tried, &deadline
 			})
 			e.health.set(m.id, healthyView(monitor.StatusHealthy, masterGTID, nil))
-			if err := e.r.Approve(id, tc.ack); err != nil {
+			if err := approveShown(e.r, id, tc.ack); err != nil {
 				t.Fatalf("Approve once the record is gone: %v", err)
 			}
 			e.waitJob(id, store.JobSucceeded)

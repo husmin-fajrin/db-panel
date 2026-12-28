@@ -253,7 +253,7 @@ func TestEveryFailurePathLeavesQuarantinedWithFailedRow(t *testing.T) {
 		g := rebuildRig(t)
 		// A step list this panel does not know: newRun refuses it.
 		id := storeRebuild(t, g, "88888888888888888888888888888882", store.JobWaiting, 0, []string{"Tahap lama"})
-		if err := g.e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+		if err := approveShown(g.e.r, id, JobAck{Confirmed: true}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 		g.e.waitJob(id, store.JobFailed)
@@ -1060,7 +1060,7 @@ func TestNormalizeLegacyWaitingRebuild(t *testing.T) {
 	t.Run("approve", func(t *testing.T) {
 		g := start(t)
 		e := g.e
-		if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+		if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 		e.waitJob(id, store.JobSucceeded)

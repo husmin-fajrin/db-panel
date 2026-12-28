@@ -631,6 +631,8 @@ const (
 type action struct {
 	kind actionKind
 	step int
+	// shown: the request an approval was given to (ApprovalFingerprint).
+	shown string
 }
 
 // liveJob is a job that has a goroutine.
@@ -829,6 +831,11 @@ func (r *Runner) execute(lj *liveJob, act action) {
 		if j.Status != store.JobWaiting || j.CurrentStep != act.step {
 			return
 		}
+		// Queued behind a re-check that changed the request.
+		if ApprovalFingerprint(j, steps) != act.shown {
+			r.log.Warn("approval dropped: the request changed before it ran", "job", j.ID)
+			return
+		}
 	case actRetry:
 		// Retry already reopened a failed job (running) under startMu.
 		if j.CurrentStep != act.step || (j.Status != store.JobWaiting && j.Status != store.JobRunning) {
@@ -937,6 +944,9 @@ func (r *Runner) failUnrunnable(j store.Job, rows []store.JobStep, cause error) 
 // needs a confirmation (needsConfirm) is refused without Confirmed,
 // whatever calls it.
 type JobAck struct {
+	// Shown: ApprovalFingerprint of the request the approve form showed;
+	// an Approve of anything else is refused (ErrApprovalStale).
+	Shown string
 	// Confirmed: the web consumed a fresh job_retry or job_approve token
 	// bound to this job and its server.
 	Confirmed bool
@@ -1291,6 +1301,8 @@ func (r *Runner) launchRefused(id string) error {
 // again with the approval. A superseded job (see supersededBy) is refused,
 // and so is a job that drops data without ack.Confirmed; a confirmed
 // approval of one is stored (ConfirmedAt) before the job runs on.
+// An approval given to another request than the job waits for now (ack.Shown)
+// is refused with ErrApprovalStale.
 // ack.WipeOnly is not used by an approval. The rebuild of an old master
 // reads its connections again, as a Retry does (ErrConnectionsRemain
 // without ack.AcceptConnections). The approval of an add_databases
@@ -1309,7 +1321,7 @@ func (r *Runner) Approve(jobID string, ack JobAck) error {
 	}
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
-	j, _, err := r.d.Store.GetJob(jobID)
+	j, steps, err := r.d.Store.GetJob(jobID)
 	if err != nil {
 		return err
 	}
@@ -1317,6 +1329,11 @@ func (r *Runner) Approve(jobID string, ack JobAck) error {
 	// checks of its Ulangi.
 	if j.Status != store.JobWaiting || isPromote(j.Kind) {
 		return errNotWaiting
+	}
+	// The form may have shown an earlier request of this job (another
+	// step, or a list that has grown since).
+	if ack.Shown != ApprovalFingerprint(j, steps) {
+		return ErrApprovalStale
 	}
 	// Approving a waiting load drops and loads on the replica as a new
 	// one would (review C1): refused with T15b while a promote lock may
@@ -1339,7 +1356,7 @@ func (r *Runner) Approve(jobID string, ack JobAck) error {
 	if err := r.storeApprovalID(jobID, approvalIDOf(*seen)); err != nil {
 		return err
 	}
-	return r.launch(jobID, action{kind: actApprove, step: j.CurrentStep})
+	return r.launch(jobID, action{kind: actApprove, step: j.CurrentStep, shown: ack.Shown})
 }
 
 // errWipeListCut refuses the approval of a leftover list nobody could see

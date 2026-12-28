@@ -1713,7 +1713,7 @@ func TestApproveAddExistingTypedNames(t *testing.T) {
 	}
 
 	// Without the token nothing reaches the orchestrator.
-	rec = e.do("POST", "/jobs/"+id+"/approve", url.Values{"confirm_db[]": {"rekap", "x<y>"}}, c)
+	rec = e.do("POST", "/jobs/"+id+"/approve", withShown(e, id, url.Values{"confirm_db[]": {"rekap", "x<y>"}}), c)
 	wantCode(t, rec, http.StatusForbidden)
 	wantCalls(t, f)
 

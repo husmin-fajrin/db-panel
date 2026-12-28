@@ -258,14 +258,15 @@ func TestE2ECreateReplica(t *testing.T) {
 		}
 		// The job page links to the server page, where the user connects
 		// the master's admin account (dbpanel_admin here).
-		if body := ui.get("/jobs/" + j.ID); !strings.Contains(body, `href="`+serverPath(cloneSrv)+`"`) ||
+		body := ui.get("/jobs/" + j.ID)
+		if !strings.Contains(body, `href="`+serverPath(cloneSrv)+`"`) ||
 			!strings.Contains(body, "Sudah saya hubungkan ulang") {
 			t.Fatalf("job page lacks the reconnect link or button:\n%s", body)
 		}
 		if loc := ui.connectMySQL(cloneSrv, e2eAdminForm()); loc != serverPath(cloneSrv)+"?pesan=terhubung" {
 			t.Fatalf("reconnect redirected to %q", loc)
 		}
-		ui.postRedirect("/jobs/"+j.ID+"/approve", nil)
+		ui.postRedirect("/jobs/"+j.ID+"/approve", ui.shown(body, url.Values{}))
 		reconnected = true
 		return true
 	})
@@ -1486,7 +1487,7 @@ func TestE2EAddDatabaseExistingOnReplica(t *testing.T) {
 		}
 		// The token alone does not approve: the name must be typed.
 		token := e.ui.confirmToken("job_approve:"+j.ID, "job", j.ServerID)
-		status, body := e.ui.post("/jobs/"+j.ID+"/approve", url.Values{"confirm_token": {token}})
+		status, body := e.ui.post("/jobs/"+j.ID+"/approve", e.ui.shown(page, url.Values{"confirm_token": {token}}))
 		if status != http.StatusBadRequest || !strings.Contains(body,
 			"Nama database yang diketik tidak cocok dengan daftar; ketik nama setiap database persis") {
 			t.Fatalf("approve without the typed name = %d:\n%s", status, textOf(body))
@@ -1498,7 +1499,8 @@ func TestE2EAddDatabaseExistingOnReplica(t *testing.T) {
 			t.Fatalf("a refused approval dropped rekap objects on the replica (%d left)", n)
 		}
 		token = e.ui.confirmToken("job_approve:"+j.ID, "job", j.ServerID)
-		e.ui.postRedirect("/jobs/"+j.ID+"/approve", url.Values{"confirm_token": {token}, "confirm_db[]": {"rekap"}})
+		e.ui.postRedirect("/jobs/"+j.ID+"/approve",
+			e.ui.shown(page, url.Values{"confirm_token": {token}, "confirm_db[]": {"rekap"}}))
 		waited = true
 		return true
 	})

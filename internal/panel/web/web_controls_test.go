@@ -854,7 +854,7 @@ func TestOutagePathStaysTokenless(t *testing.T) {
 		{"/jobs/" + running + "/cancel", noForm},
 		{"/replicas/2/start", noForm},
 		{"/replicas/2/relock", noForm},
-		{"/jobs/" + reconnect + "/approve", noForm},
+		{"/jobs/" + reconnect + "/approve", withShown(e, reconnect, noForm)},
 	} {
 		rec := e.do("POST", p.path, p.form, c)
 		if rec.Code != http.StatusSeeOther {

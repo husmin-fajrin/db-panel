@@ -49,7 +49,7 @@ func runCreate(t *testing.T, method string, script func(r *fakeAgent)) (string, 
 		e.waitJob(id, store.JobWaiting)
 	}
 	if method == "clone" {
-		if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+		if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 	}
@@ -201,7 +201,7 @@ func TestJobLogShowsP433(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.waitJob(id, store.JobWaiting)
-		if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+		if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 		e.waitJob(id, store.JobSucceeded)

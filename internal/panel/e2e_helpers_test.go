@@ -516,8 +516,8 @@ func rebuildApproveTick(t *testing.T, j store.Job) bool {
 // it read.
 func (u *uiClient) approveForm(j store.Job, tick bool) (url.Values, string) {
 	u.t.Helper()
-	form := url.Values{}
 	page := u.get("/jobs/" + j.ID)
+	form := u.shown(page, url.Values{})
 	if strings.Contains(page, `data-confirm-action="job_approve:`+j.ID+`"`) {
 		form.Set("confirm_token", u.confirmToken("job_approve:"+j.ID, "job", j.ServerID))
 	}
@@ -1482,4 +1482,18 @@ func jobTook(j store.Job) time.Duration {
 		return 0
 	}
 	return j.FinishedAt.Sub(*j.StartedAt).Round(time.Millisecond)
+}
+
+// shown is form plus the approval field of the job page's approve form
+// (what the page shows), as a browser posts it.
+func (u *uiClient) shown(page string, form url.Values) url.Values {
+	u.t.Helper()
+	const field = `name="approval" value="`
+	_, rest, ok := strings.Cut(page, field)
+	value, _, closed := strings.Cut(rest, `"`)
+	if !ok || !closed {
+		u.t.Fatalf("job page has no approval field:\n%s", textOf(page))
+	}
+	form.Set("approval", value)
+	return form
 }

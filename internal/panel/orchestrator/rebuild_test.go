@@ -110,13 +110,13 @@ func TestRebuildApproveAsksBackupTickBeforeDestruction(t *testing.T) {
 	unsetNewMasterBackup(t, g)
 	scriptReplicaTarget(g.m, "db-master", "clone")
 
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); !errors.Is(err, ErrBackupAck) {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); !errors.Is(err, ErrBackupAck) {
 		t.Fatalf("Approve without the tick = %v, want ErrBackupAck", err)
 	}
 	if j := storedJob(t, e, id); j.Status != store.JobWaiting {
 		t.Fatalf("job after the refused approval = %+v", j)
 	}
-	if err := e.r.Approve(id, JobAck{Confirmed: true, BackupAck: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, BackupAck: true}); err != nil {
 		t.Fatalf("Approve with the tick: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)

@@ -63,6 +63,22 @@ func withToken(t *testing.T, e *env, form url.Values, action, kind string, id in
 		out[k] = append([]string(nil), v...)
 	}
 	out.Set("confirm_token", confirmToken(t, e, action, kind, id))
+	if jobID, ok := strings.CutPrefix(action, "job_approve:"); ok {
+		out = withShown(e, jobID, out)
+	}
+	return out
+}
+
+// withShown is form plus what the approve form of job id's page, as the job
+// is now, carries; unchanged for an unknown job.
+func withShown(e *env, id string, form url.Values) url.Values {
+	out := url.Values{}
+	for k, v := range form {
+		out[k] = append([]string(nil), v...)
+	}
+	if j, steps, err := e.st.GetJob(id); err == nil {
+		out.Set("approval", orchestrator.ApprovalFingerprint(j, steps))
+	}
 	return out
 }
 
@@ -876,7 +892,7 @@ func TestWindowTokenRefusedByHeavyAction(t *testing.T) {
 	f.mu.Unlock()
 	approve := "/jobs/" + approveJob + "/approve"
 	tok = windowToken(t, e, "job_approve:"+approveJob, "job", 1, c)
-	wantCode(t, e.do("POST", approve, url.Values{"confirm_token": {tok}}, c), http.StatusForbidden)
+	wantCode(t, e.do("POST", approve, withShown(e, approveJob, url.Values{"confirm_token": {tok}}), c), http.StatusForbidden)
 	wantCalls(t, f, "retry "+resyncJob)
 	if st := jobStatus(t, e.st, approveJob); st != store.JobWaiting {
 		t.Fatalf("approve job after a window token = %s", st)

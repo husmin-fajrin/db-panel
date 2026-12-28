@@ -189,6 +189,9 @@ type jobPage struct {
 	// NeedsConfirm: approving or retrying the job needs a token typed for
 	// it (Orchestrator.NeedsConfirm), after its gate (Gate).
 	NeedsConfirm bool
+	// ApprovalShown: orchestrator.ApprovalFingerprint of what this page
+	// shows, posted by its approve form.
+	ApprovalShown string
 	// ApproveLight: Setujui is the master restart (masterRestartApproval)
 	// and needs no heavy confirmation: a light confirming button.
 	ApproveLight bool
@@ -390,6 +393,7 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	switch job.Status {
 	case store.JobWaiting:
 		p.CanApprove, p.CanCancel = true, true
+		p.ApprovalShown = orchestrator.ApprovalFingerprint(job, steps)
 		p.Approval = approvalFor(params.WaitReason, srv)
 		if params.WaitReason == orchestrator.WaitAddExisting {
 			p.TypeDatabases = params.AddExisting
@@ -675,8 +679,18 @@ const msgRetryRefresh = "Daftar database tidak bisa disegarkan, jadi dialog Ulan
 // NeedsConfirm was read. Other approvals of jobs that drop no data, and
 // every Ulangi that needs no confirmation, stay without a token (K23).
 func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name string, do func(string, orchestrator.JobAck) error) {
-	job, _, ok := a.jobFromPath(w, r)
+	job, steps, ok := a.jobFromPath(w, r)
 	if !ok {
+		return
+	}
+	// An approve form that showed another request than the job waits for is
+	// refused before its token is used; Approve checks again under its lock.
+	shown := r.PostFormValue("approval")
+	if name == ActJobApprove && job.Status == store.JobWaiting && shown != orchestrator.ApprovalFingerprint(job, steps) {
+		a.audit(r, name, auditJob, job.ServerID, map[string]any{"job_id": job.ID, "kind": job.Kind},
+			a.outcomeOf(orchestrator.ErrApprovalStale))
+		a.Logger.Warn("job action refused", "action", name, "job", job.ID, "err", "the approve form is stale")
+		a.renderJobFlash(w, r, http.StatusConflict, orchestrator.ErrApprovalStale.Error(), "")
 		return
 	}
 	need, err := a.Orchestrator.NeedsConfirm(job.ID)
@@ -684,7 +698,7 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 		a.internalError(w, "needs confirm check", err)
 		return
 	}
-	ack := orchestrator.JobAck{Approval: &orchestrator.ApprovalSeen{}}
+	ack := orchestrator.JobAck{Approval: &orchestrator.ApprovalSeen{}, Shown: shown}
 	detail := retryAuditDetail(job, name, need)
 	if need {
 		// A superseded job may not run again (the orchestrator refuses it

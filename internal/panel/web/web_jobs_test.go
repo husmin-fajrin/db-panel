@@ -270,12 +270,12 @@ func TestApproveLeftoverNeedsToken(t *testing.T) {
 	wantBody(t, rec, `x-data="confirmApproval"`, `action="/jobs/`+id+`/approve"`,
 		`data-confirm-action="job_approve:`+id+`" data-confirm-kind="job" data-confirm-id="1" data-confirm-danger="1"`)
 
-	rec = e.do("POST", "/jobs/"+id+"/approve", url.Values{}, c)
+	rec = e.do("POST", "/jobs/"+id+"/approve", withShown(e, id, url.Values{}), c)
 	wantCode(t, rec, http.StatusForbidden)
 	wantBody(t, rec, msgConfirmInvalid, "Ya, hapus dan salin ulang")
 	wantCalls(t, f)
 	// A retry token does not approve.
-	rec = e.do("POST", "/jobs/"+id+"/approve", withToken(t, e, url.Values{}, "job_retry:"+id, "job", 1), c)
+	rec = e.do("POST", "/jobs/"+id+"/approve", withShown(e, id, withToken(t, e, url.Values{}, "job_retry:"+id, "job", 1)), c)
 	wantCode(t, rec, http.StatusForbidden)
 	wantCalls(t, f)
 
@@ -654,13 +654,13 @@ func TestApproveMasterRestartNeedsConfirm(t *testing.T) {
 		if tok != "" {
 			form.Set("confirm_token", tok)
 		}
-		rec = e.do("POST", approve, form, c)
+		rec = e.do("POST", approve, withShown(e, restartJob, form), c)
 		wantCode(t, rec, http.StatusForbidden)
 		wantBody(t, rec, msgConfirmInvalid)
 	}
 	// A token for another job's approval does not do either.
 	waitingJobFor(t, e.st, restartJob2, orchestrator.KindPrepareMaster, orchestrator.WaitRestart)
-	wantCode(t, e.do("POST", approve, url.Values{"confirm_token": {windowToken(t, e, "job_approve:"+restartJob2, "job", 1, c)}}, c),
+	wantCode(t, e.do("POST", approve, withShown(e, restartJob, url.Values{"confirm_token": {windowToken(t, e, "job_approve:"+restartJob2, "job", 1, c)}}), c),
 		http.StatusForbidden)
 	wantCalls(t, f)
 	if st := jobStatus(t, e.st, restartJob); st != store.JobWaiting {
@@ -671,7 +671,7 @@ func TestApproveMasterRestartNeedsConfirm(t *testing.T) {
 	wantCode(t, e.do("POST", "/jobs/"+restartJob+"/retry", noForm, c), http.StatusSeeOther)
 	wantCalls(t, f, "retry "+restartJob)
 
-	rec = e.do("POST", approve, url.Values{"confirm_token": {windowToken(t, e, "job_approve:"+restartJob, "job", 1, c)}}, c)
+	rec = e.do("POST", approve, withShown(e, restartJob, url.Values{"confirm_token": {windowToken(t, e, "job_approve:"+restartJob, "job", 1, c)}}), c)
 	wantCode(t, rec, http.StatusSeeOther)
 	wantLocation(t, rec, "/jobs/"+restartJob)
 	wantCalls(t, f, "retry "+restartJob, "approve "+restartJob)
@@ -707,7 +707,7 @@ func TestApproveHeavyJobRefusesWindowToken(t *testing.T) {
 	f.mu.Unlock()
 	for _, id := range []string{restartJob, dropping} {
 		tok := windowToken(t, e, "job_approve:"+id, "job", 1, c)
-		rec := e.do("POST", "/jobs/"+id+"/approve", url.Values{"confirm_token": {tok}}, c)
+		rec := e.do("POST", "/jobs/"+id+"/approve", withShown(e, id, url.Values{"confirm_token": {tok}}), c)
 		wantCode(t, rec, http.StatusForbidden)
 		wantBody(t, rec, msgConfirmInvalid)
 		wantCalls(t, f)

@@ -420,7 +420,7 @@ func TestPrepareMasterWaitsForRestartApproval(t *testing.T) {
 		t.Fatal("MasterReady before the restart")
 	}
 
-	if err := e.r.Approve(id, JobAck{}); err != nil {
+	if err := approveShown(e.r, id, JobAck{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	_, steps = e.waitJob(id, store.JobSucceeded)
@@ -435,7 +435,7 @@ func TestPrepareMasterWaitsForRestartApproval(t *testing.T) {
 	if inv, _ := e.st.GetInventory(fa.id); !inv.MasterReady {
 		t.Fatal("MasterReady not set")
 	}
-	if err := e.r.Approve(id, JobAck{}); err == nil {
+	if err := approveShown(e.r, id, JobAck{}); err == nil {
 		t.Fatal("Approve of a finished job succeeded")
 	}
 }
@@ -559,7 +559,7 @@ func TestPrepareMasterFailsOnPreflight(t *testing.T) {
 		!strings.Contains(j.Error, "Periksa master") {
 		t.Fatalf("job %+v steps %+v", j, steps)
 	}
-	if err := e.r.Approve(id, JobAck{}); err == nil {
+	if err := approveShown(e.r, id, JobAck{}); err == nil {
 		t.Fatal("Approve of a failed job succeeded")
 	}
 	// Retry runs the step again with the same params.
@@ -924,7 +924,7 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobWaiting)
-	if err := e.r.Approve(id, JobAck{}); err != nil {
+	if err := approveShown(e.r, id, JobAck{}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -1019,7 +1019,7 @@ func TestPrepareMasterRetryEveryStep(t *testing.T) {
 					return j.Status == store.JobWaiting || j.Status == store.JobFailed || j.Status == store.JobSucceeded
 				})
 				if j.Status == store.JobWaiting {
-					if err := e.r.Approve(id, JobAck{}); err != nil {
+					if err := approveShown(e.r, id, JobAck{}); err != nil {
 						t.Fatal(err)
 					}
 					e.waitFor("job ends", func() bool {

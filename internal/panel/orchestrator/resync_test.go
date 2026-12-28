@@ -195,7 +195,7 @@ func TestResyncStopsForUnknownLeftover(t *testing.T) {
 	if n := r.count("mysql.dropDatabases"); n != 0 {
 		t.Fatal("databases dropped before approval")
 	}
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)

@@ -2575,7 +2575,7 @@ func TestRefuseBusyBeforeT15b(t *testing.T) {
 	if err := e2.st.ReopenJob(planted, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	wantPromoteRunning(t, "Setujui", e2.r.Approve(waiting, JobAck{Confirmed: true}))
+	wantPromoteRunning(t, "Setujui", approveShown(e2.r, waiting, JobAck{Confirmed: true}))
 }
 
 // TestJobRereadAfterSettle (final review M-4): the Retry of a planned job

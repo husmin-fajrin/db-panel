@@ -448,13 +448,13 @@ func TestRetryGatedOnlyWhenDataIsDropped(t *testing.T) {
 		}
 		e.setState(id, func(st *jobState) { st.WaitReason = WaitWipe })
 		g.m.reply("mysql.rebuildApproval", notApproved("123456"))
-		if err := e.r.Approve(id, JobAck{Confirmed: true}); !errors.Is(err, ErrRebuildNeedsApproval) {
+		if err := approveShown(e.r, id, JobAck{Confirmed: true}); !errors.Is(err, ErrRebuildNeedsApproval) {
 			t.Fatalf("Approve = %v, want ErrRebuildNeedsApproval", err)
 		}
 		// Approved, but a row red: refused by the gate.
 		scriptReplicaTarget(g.m, "db-master", "clone")
 		e.fullDisk(g.m)
-		wantGateRed(t, e.r.Approve(id, JobAck{Confirmed: true}), "Ruang disk")
+		wantGateRed(t, approveShown(e.r, id, JobAck{Confirmed: true}), "Ruang disk")
 		if j, _, _ := e.st.GetJob(id); j.Status != store.JobWaiting {
 			t.Fatalf("job after a refused approval = %+v", j)
 		}

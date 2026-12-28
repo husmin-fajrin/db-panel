@@ -180,7 +180,7 @@ func TestRebuildRetryAndApproveRecheckApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setState(id, func(st *jobState) { st.WaitReason = WaitWipe })
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); !errors.Is(err, ErrRebuildNeedsApproval) {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); !errors.Is(err, ErrRebuildNeedsApproval) {
 		t.Fatalf("Approve = %v, want ErrRebuildNeedsApproval", err)
 	}
 	if j, _, _ := e.st.GetJob(id); j.Status != store.JobWaiting {
@@ -347,7 +347,7 @@ func TestApproveWaitingRebuildWithQuarantinedRole(t *testing.T) {
 	defer open()
 	scriptReplicaTarget(g.m, "db-master", "clone")
 	g.m.before("mysql.preflight", func() { <-gate })
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	if srv := mustServer(t, e, g.m.id); srv.Role != store.RoleQuarantined {
@@ -398,7 +398,7 @@ func TestRebuildDecisionHandedBack(t *testing.T) {
 	}
 	g.m.reply("mysql.rebuildApproval", unusableApprovals["hostile code"])
 	seen = ApprovalSeen{Read: true}
-	if err := e.r.Approve(id, JobAck{Confirmed: true, Approval: &seen}); err == nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, Approval: &seen}); err == nil {
 		t.Fatal("Approve passed")
 	}
 	if seen.Read || seen.Result != (proto.RebuildApprovalResult{}) {
@@ -425,7 +425,7 @@ func TestRetryRefusesUnreadableCreateReplicaParams(t *testing.T) {
 	mark := g.m.mark()
 	for name, do := range map[string]func() error{
 		"retry":   func() error { return e.r.Retry(id, JobAck{Confirmed: true}) },
-		"approve": func() error { return e.r.Approve(id, JobAck{Confirmed: true}) },
+		"approve": func() error { return approveShown(e.r, id, JobAck{Confirmed: true}) },
 	} {
 		err := do()
 		if err == nil || !strings.Contains(err.Error(), "parameter pekerjaan ini tidak bisa dibaca") {

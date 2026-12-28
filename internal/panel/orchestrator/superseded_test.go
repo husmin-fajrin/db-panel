@@ -124,7 +124,7 @@ func TestApproveRefusesSupersededPrepareMaster(t *testing.T) {
 	if err := e.st.SetServerRole(fa.id, store.RoleReplica); err != nil {
 		t.Fatal(err)
 	}
-	err := e.r.Approve("prep", JobAck{})
+	err := approveShown(e.r, "prep", JobAck{})
 	if err == nil || !strings.Contains(err.Error(), "sekarang menjadi replika") {
 		t.Fatalf("Approve = %v", err)
 	}
@@ -495,7 +495,7 @@ func TestLeftoverJobDoesNotSupersedeFailedRebuild(t *testing.T) {
 				t.Fatalf("Retry of the waiting job: %v", err)
 			}
 			waiting("after the second Retry")
-			if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+			if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 				t.Fatalf("Approve: %v", err)
 			}
 			e.waitJob(id, store.JobSucceeded)

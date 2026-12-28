@@ -60,7 +60,7 @@ func TestCreateReplicaHappyPathClone(t *testing.T) {
 	if n := r.count("mysql.cloneFrom"); n != 0 {
 		t.Fatal("CLONE started before Approve")
 	}
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	j, steps = e.waitJob(id, store.JobSucceeded)
@@ -197,7 +197,7 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 	if want := "database dari percobaan sebelumnya akan dihapus lalu disalin ulang dari master: a, b"; steps[1].Message != want {
 		t.Fatalf("waiting message = %q, want %q", steps[1].Message, want)
 	}
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	_, steps = e.waitJob(id, store.JobSucceeded)
@@ -723,7 +723,7 @@ func TestLeftoverConfirmationBoundToList(t *testing.T) {
 	leftMu.Lock()
 	left = []string{"a", "b"} // changed before the user approved
 	leftMu.Unlock()
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitFor("second waiting message", func() bool {
@@ -737,7 +737,7 @@ func TestLeftoverConfirmationBoundToList(t *testing.T) {
 		}
 	}
 
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -1246,7 +1246,7 @@ func TestWipeWaitKeepsFullList(t *testing.T) {
 	// A wait stored without the list (an older panel), its message cut.
 	e.setState(id, func(st *jobState) { st.WaitList = nil })
 	mark := r.mark()
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err == nil || !strings.Contains(err.Error(), "dipotong") {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err == nil || !strings.Contains(err.Error(), "dipotong") {
 		t.Fatalf("Approve of a cut list without the full one = %v, want refused", err)
 	}
 	wantCmds(t, "replica", r.cmds(mark), nil)
@@ -1349,7 +1349,7 @@ func TestCreateReplicaTakesStillReplicatingServer(t *testing.T) {
 		defer mu.Unlock()
 		reset = false
 	})
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)

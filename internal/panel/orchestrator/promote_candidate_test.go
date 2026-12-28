@@ -108,7 +108,7 @@ func TestCandidateLoadRefusedWhilePromoteUnfinished(t *testing.T) {
 	const waitingJob = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	e.storeOldJob(waitingJob, KindResyncReplica, g.c.id, g.topo.ID, []string{"Periksa", "Salin"},
 		jobState{MasterServerID: g.m.id}, 0, store.JobWaiting)
-	err = e.r.Approve(waitingJob, JobAck{})
+	err = approveShown(e.r, waitingJob, JobAck{})
 	if !errors.Is(err, ErrCandidateLoad) || err.Error() != wantP110(id, "Resync ulang") {
 		t.Fatalf("Setujui of a waiting resync = %v\nwant %q", err, wantP110(id, "Resync ulang"))
 	}

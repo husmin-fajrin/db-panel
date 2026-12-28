@@ -648,7 +648,7 @@ func TestAddDatabasesNeedsMasterCert(t *testing.T) {
 		r.job("mysql.dumpFrom", func(*jobs.Job, json.RawMessage) (any, error) { return nil, errors.New("salin gagal") })
 		id := start(e, r)
 		e.waitJob(id, store.JobWaiting)
-		if err := e.r.Approve(id, JobAck{Confirmed: true, TypedDatabases: []string{"b"}}); err != nil {
+		if err := approveShown(e.r, id, JobAck{Confirmed: true, TypedDatabases: []string{"b"}}); err != nil {
 			t.Fatal(err)
 		}
 		e.failedIn(id, "Salin database baru")
@@ -701,7 +701,7 @@ func TestStoredJobWithoutAccountStep(t *testing.T) {
 			}
 		}
 		if how == "Setujui" {
-			err = e.r.Approve("old", JobAck{Confirmed: true})
+			err = approveShown(e.r, "old", JobAck{Confirmed: true})
 		} else {
 			e.r.Resume(context.Background())
 			e.waitJob("old", store.JobFailed)

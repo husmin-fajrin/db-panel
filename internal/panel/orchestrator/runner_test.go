@@ -165,7 +165,7 @@ func TestApproveLeftoverNeedsToken(t *testing.T) {
 		t.Fatalf("DropsData = %v, %v; want true", drops, err)
 	}
 	mark := r.mark()
-	if err := e.r.Approve(id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {
+	if err := approveShown(e.r, id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {
 		t.Fatalf("Approve without confirmation = %v, want ErrJobNeedsConfirm", err)
 	}
 	if j, _, _ := e.st.GetJob(id); j.Status != store.JobWaiting || j.CurrentStep != 1 {
@@ -176,7 +176,7 @@ func TestApproveLeftoverNeedsToken(t *testing.T) {
 	}
 	wantCmds(t, "replica", r.cmds(mark), nil)
 
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -213,7 +213,7 @@ func TestApproveRefreshesConfirmedAt(t *testing.T) {
 		return proto.ProbeResult{Hostname: "replica1", MySQL: proto.MySQLInfo{Installed: true, Version: "8.4.3"}}, nil
 	})
 	before := time.Now()
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	after := time.Now()
@@ -383,7 +383,7 @@ func TestApproveRebuildRechecksConnections(t *testing.T) {
 
 	reads := g.m.count("mysql.connections")
 	mark := g.m.mark()
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); !errors.Is(err, ErrConnectionsRemain) {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); !errors.Is(err, ErrConnectionsRemain) {
 		t.Fatalf("Approve without acknowledging the connections = %v, want ErrConnectionsRemain", err)
 	}
 	if n := g.m.count("mysql.connections"); n != reads+1 {
@@ -400,12 +400,12 @@ func TestApproveRebuildRechecksConnections(t *testing.T) {
 	}
 	// An unreadable list is not clear either.
 	g.m.fail("mysql.connections", "login admin gagal")
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); !errors.Is(err, ErrConnectionsRemain) {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); !errors.Is(err, ErrConnectionsRemain) {
 		t.Fatalf("Approve with unreadable connections = %v, want ErrConnectionsRemain", err)
 	}
 
 	scriptReplicaTarget(g.m, "db-master", "clone")
-	if err := e.r.Approve(id, JobAck{Confirmed: true, AcceptConnections: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true, AcceptConnections: true}); err != nil {
 		t.Fatalf("acknowledged approval: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
@@ -579,10 +579,10 @@ func TestRetryHalfClonedTargetWaitsForApproval(t *testing.T) {
 		t.Fatalf("waiting message = %q, want %q", steps[5].Message, want)
 	}
 	e.waitIdle(id)
-	if err := e.r.Approve(id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {
+	if err := approveShown(e.r, id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {
 		t.Fatalf("Approve without confirmation = %v", err)
 	}
-	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)

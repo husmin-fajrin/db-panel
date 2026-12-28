@@ -106,7 +106,7 @@ func TestOldPrepareMasterJobWithoutCertStepNotRun(t *testing.T) {
 	st := jobState{MasterPort: 3306, NeedsRestart: true, RestartReasons: []string{"log_bin masih OFF"}, WaitReason: WaitRestart}
 	// Waiting at the old "Mulai ulang MySQL" (index 2).
 	e.storeOldJob("old-prepare", KindPrepareMaster, m.id, 0, oldPrepareMasterSteps, st, 2, store.JobWaiting)
-	if err := e.r.Approve("old-prepare", JobAck{}); err != nil {
+	if err := approveShown(e.r, "old-prepare", JobAck{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	j, _ := e.waitJob("old-prepare", store.JobFailed)
