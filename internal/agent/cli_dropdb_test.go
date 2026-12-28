@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -129,6 +130,117 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// mysqldumps runs the build's own mysqldump on database name as
+// drop-database does and reports whether it can dump that name (8.0 cannot
+// "use" a name with a quote or a newline; 9.7 can), with the first line it
+// wrote to stderr.
+func (r *dropRig) mysqldumps(name string) (ok bool, stderr string) {
+	r.t.Helper()
+	cmd := exec.Command("mysqldump", "--no-defaults", "--protocol=SOCKET", "--socket="+r.inst.Socket, "--user=root",
+		"--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--databases", "--", name)
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 2) {
+		r.t.Fatalf("mysqldump %q: %v: %s", name, err, errOut.String())
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(errOut.String()), "\n")
+	return err == nil, first
+}
+
+// contents is every table of database name with its checksum.
+func (r *dropRig) contents(name string) string {
+	r.t.Helper()
+	rows, err := r.db().Query("SELECT table_name FROM information_schema.tables WHERE table_schema = ? ORDER BY table_name", name)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			r.t.Fatal(err)
+		}
+		tables = append(tables, table)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, table := range tables {
+		var qualified string
+		var sum sql.NullInt64
+		if err := r.db().QueryRow("CHECKSUM TABLE "+quoteIdent(name)+"."+quoteIdent(table)).Scan(&qualified, &sum); err != nil {
+			r.t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "%q %d %v\n", table, sum.Int64, sum.Valid)
+	}
+	return b.String()
+}
+
+// checkRestores loads the backup at path into the server, with database
+// name gone, and compares what comes back with want (from contents).
+func (r *dropRig) checkRestores(path, name, want string) {
+	r.t.Helper()
+	if want == "" {
+		r.t.Fatalf("database %q: nothing to compare with", name)
+	}
+	if r.exists(name) {
+		r.setup("DROP DATABASE " + quoteIdent(name))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer f.Close()
+	r.exec("SET GLOBAL read_only = OFF")
+	defer r.exec("SET GLOBAL super_read_only = ON")
+	// --binary-mode: the file's bytes are sent as they are.
+	cmd := exec.Command("mysql", "--no-defaults", "--protocol=SOCKET", "--socket="+r.inst.Socket, "--user=root", "--binary-mode")
+	cmd.Stdin = f
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("restore %q: %v: %s", name, err, out)
+	}
+	if !r.exists(name) {
+		r.t.Fatalf("restore did not bring back database %q", name)
+	}
+	if got := r.contents(name); got != want {
+		r.t.Errorf("database %q restored as\n%s\nwant\n%s", name, got, want)
+	}
+}
+
+// TestScanDumpNameOverSeveralLines: mysqldump writes a name holding a
+// newline as it is, so its CREATE DATABASE statement spans lines. Only the
+// statement of exactly this name counts.
+func TestScanDumpNameOverSeveralLines(t *testing.T) {
+	create := func(name string) string {
+		return "CREATE DATABASE /*!32312 IF NOT EXISTS*/ " + quoteIdent(name) + " /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\n"
+	}
+	for _, c := range []struct {
+		what, name, dump string
+		want             bool
+	}{
+		{"one newline", "a\nb\x1bc", create("a\nb\x1bc"), true},
+		{"an empty line in the name", "a\n\nb", create("a\n\nb"), true},
+		{"after a statement that stops short", "a\nb", "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `a\n" + create("a\nb"), true},
+		{"another second line", "a\nb", create("a\nc"), false},
+		{"first line only", "a\nb", "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `a\n", false},
+		{"name is the first line of another", "a", create("a\nb"), false},
+		{"another name holds it on a later line", "a\nb", create("x\na\nb"), false},
+		{"space, not newline", "a\nb", create("a b"), false},
+		{"not at the start of a line", "a\nb", "-- " + create("a\nb"), false},
+	} {
+		st, err := scanDump(strings.NewReader("-- MySQL dump \n"+c.dump+"-- Dump completed\n"), sha256.New(), c.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.database != c.want {
+			t.Errorf("%s: database found %v, want %v", c.what, st.database, c.want)
+		}
+	}
 }
 
 // lastLine is the last line of a dump.
@@ -370,9 +482,10 @@ func TestDropDatabaseConfirmation(t *testing.T) {
 }
 
 // TestDropDatabaseOddNames: names with spaces, backticks, capitals and
-// non-ASCII letters are dropped exactly, with a safe file name and the
-// hint that suits them; names with quotes cannot be dumped and end at P1
-// (in place of C8).
+// non-ASCII letters are dropped exactly, with a safe file name, a backup
+// that restores the database and the hint that suits them; so are names
+// with quotes where mysqldump can dump them, and where it cannot they end
+// at P1 (in place of C8).
 func TestDropDatabaseOddNames(t *testing.T) {
 	r := newDropRig(t)
 	setVar(t, &cliNow, func() time.Time { return fixedNow })
@@ -382,10 +495,34 @@ func TestDropDatabaseOddNames(t *testing.T) {
 		{"BESAR", "besar", "BESAR"},
 		{"rumah_sakit_é", "rumah_sakit_é", "rumah_sakit__"},
 		{"a$b.c-d", "a$b.c-d", "a_b.c-d"},
+		{"o'brien", "o'brien", "o_brien"},
+		{`dq"uote`, `dq"uote`, "dq_uote"},
 	} {
+		// word is the name as P1 prints it, for the names with quotes.
+		word := map[string]string{"o'brien": `'o'\''brien'`, `dq"uote`: `'dq"uote'`}[c.name]
 		t.Run(c.name, func(t *testing.T) {
 			r.makeDB(c.name, 2)
 			r.setup("CREATE TABLE " + quoteIdent(c.name) + ".`tab``el` (id INT)")
+			if word != "" {
+				if dumps, _ := r.mysqldumps(c.name); !dumps {
+					code, out, errOut := r.run(strings.NewReader(c.name+"\n"), c.arg)
+					prefix := fmt.Sprintf("Cadangan database %s tidak bisa dibuat (mysqldump keluar dengan kode 2", c.name)
+					suffix := "); tidak ada yang dihapus. Bila database itu memang tidak diperlukan lagi, jalankan: sudo dbpanel agent drop-database " + word + " --tanpa-cadangan\n"
+					if code == 0 || !strings.HasPrefix(errOut, prefix) || !strings.HasSuffix(errOut, suffix) || strings.Count(errOut, "\n") != 1 {
+						t.Errorf("drop-database %q = %d\nstderr %q\nstdout %q", c.name, code, errOut, out)
+					}
+					if !r.exists(c.name) || r.flags() != "1 1" {
+						t.Errorf("exists %v, flags %s", r.exists(c.name), r.flags())
+					}
+					for _, f := range backupFiles(t, r.backups) {
+						if strings.HasPrefix(filepath.Base(f), c.file) {
+							t.Errorf("incomplete backup left: %s", f)
+						}
+					}
+					return
+				}
+			}
+			contents := r.contents(c.name)
 			var atPrompt string
 			code, out, errOut := r.runHook(c.name+"\n", func(s string) { atPrompt = s }, c.arg)
 			if code != 0 {
@@ -405,25 +542,7 @@ func TestDropDatabaseOddNames(t *testing.T) {
 			if !strings.Contains(readFile(t, path), "CREATE DATABASE /*!32312 IF NOT EXISTS*/ "+quoteIdent(c.name)+" ") {
 				t.Errorf("backup %s lacks the database", path)
 			}
-		})
-	}
-	for name, word := range map[string]string{"o'brien": `'o'\''brien'`, `dq"uote`: `'dq"uote'`} {
-		t.Run(name, func(t *testing.T) {
-			r.makeDB(name, 1)
-			code, out, errOut := r.run(strings.NewReader(name+"\n"), name)
-			prefix := fmt.Sprintf("Cadangan database %s tidak bisa dibuat (mysqldump keluar dengan kode 2", name)
-			suffix := "); tidak ada yang dihapus. Bila database itu memang tidak diperlukan lagi, jalankan: sudo dbpanel agent drop-database " + word + " --tanpa-cadangan\n"
-			if code == 0 || !strings.HasPrefix(errOut, prefix) || !strings.HasSuffix(errOut, suffix) || strings.Count(errOut, "\n") != 1 {
-				t.Errorf("drop-database %q = %d\nstderr %q\nstdout %q", name, code, errOut, out)
-			}
-			if !r.exists(name) || r.flags() != "1 1" {
-				t.Errorf("exists %v, flags %s", r.exists(name), r.flags())
-			}
-			for _, f := range backupFiles(t, r.backups) {
-				if strings.Contains(f, "brien") || strings.Contains(f, "uote") {
-					t.Errorf("incomplete backup left: %s", f)
-				}
-			}
+			r.checkRestores(path, c.name, contents)
 		})
 	}
 }
@@ -927,12 +1046,20 @@ func TestCLIOutputEscapesNames(t *testing.T) {
 		t.Errorf("system log %q", logged)
 	}
 
-	// mysqldump cannot dump a name with a newline: P1, named cleanly. The
-	// name shown is not the name, so P1 prints no command line: one would
-	// name another database, here its twin "a b c", which exists too.
+	// A backup of a name with a newline that cannot be made: P1, named
+	// cleanly. The name shown is not the name, so P1 prints no command
+	// line: one would name another database, here its twin "a b c", which
+	// exists too. Where mysqldump can dump the name, a fake one stands in
+	// for that failure.
 	withNewline := "a\nb\x1bc"
 	r.makeDB(withNewline, 1)
 	r.makeDB("a b c", 1)
+	dumps, _ := r.mysqldumps(withNewline)
+	realDump := cliMysqldump
+	if dumps {
+		script, _ := fakeDump(t, dumpHead, 2)
+		setVar(t, &cliMysqldump, script)
+	}
 	code, out, errOut = r.run(strings.NewReader(""), withNewline)
 	const wantP1 = "Cadangan database a b c tidak bisa dibuat (%s); tidak ada yang dihapus. Bila database itu memang tidak diperlukan " +
 		"lagi, jalankan lagi perintah yang sama dengan tambahan --tanpa-cadangan di akhir.\n"
@@ -948,6 +1075,30 @@ func TestCLIOutputEscapesNames(t *testing.T) {
 	}
 	clean("stdout", out)
 	clean("stderr", errOut)
+	if !dumps {
+		return
+	}
+
+	// Where it can be dumped, the backup is of that database and not of
+	// its twin, and restores it. The name cannot be typed on one line, so
+	// the command ends cancelled and both databases stay.
+	setVar(t, &cliMysqldump, realDump)
+	setVar(t, &cliNow, func() time.Time { return fixedNow })
+	contents := r.contents(withNewline)
+	code, out, errOut = r.run(strings.NewReader(withNewline+"\n"), withNewline)
+	path := filepath.Join(r.backups, "a_b_c-"+fixedStamp+".sql")
+	if code != 1 || !strings.Contains(out, c10) || !strings.Contains(out, fmt.Sprintf(wantCancelled, path)) {
+		t.Fatalf("drop-database = %d\nstdout %q\nstderr %q", code, out, errOut)
+	}
+	if !r.exists(withNewline) || !r.exists("a b c") || r.flags() != "1 1" {
+		t.Errorf("exists %v and %v, flags %s", r.exists(withNewline), r.exists("a b c"), r.flags())
+	}
+	if strings.Contains(out, "drop-database") || strings.Contains(out, "sudo ") {
+		t.Errorf("stdout prints a command: %q", out)
+	}
+	clean("stdout", out)
+	clean("stderr", errOut)
+	r.checkRestores(path, withNewline, contents)
 }
 
 // TestBackupFailedPlainNameKeepsCommand: for a name printable leaves as it
@@ -1031,14 +1182,24 @@ func TestFailedBackupTextNamesOption(t *testing.T) {
 }
 
 // TestDropDatabaseWithoutBackup: with --tanpa-cadangan a database whose
-// backup cannot be made (a name with a quote) is dropped once its name is
-// typed at P2: no backup file left or shown, 1 1, backup=none in the
+// backup cannot be made (a name with a quote, or, where mysqldump can dump
+// that name, a view it cannot read) is dropped once its name is typed at
+// P2: no backup file left or shown, 1 1, backup=none in the
 // system log. Any other answer cancels with nothing changed. The window's
 // own rules hold on this path (C12 without a backup sentence).
 func TestDropDatabaseWithoutBackup(t *testing.T) {
 	r := newDropRig(t)
 	const name = "o'brien"
 	cause := "mysqldump keluar dengan kode 2: mysqldump: Couldn't execute 'use `o\\'brien`': Unknown database 'o\\'brien' (1049)"
+	r.makeDB(name, 2)
+	if dumps, _ := r.mysqldumps(name); dumps {
+		r.setup("CREATE TABLE `o'brien`.gone (x INT)", "CREATE VIEW `o'brien`.broken AS SELECT x FROM `o'brien`.gone", "DROP TABLE `o'brien`.gone")
+		dumps, stderr := r.mysqldumps(name)
+		if dumps || !strings.Contains(stderr, "(1356)") {
+			t.Fatalf("mysqldump of a broken view: dumped %v, %q", dumps, stderr)
+		}
+		cause = "mysqldump keluar dengan kode 2: " + printable(stderr)
+	}
 	ask := fmt.Sprintf(p2, name, cause)
 	hint := fmt.Sprintf(c9b, strings.ToUpper(hex.EncodeToString([]byte(name))))
 	check := func(t *testing.T, atPrompt, out string) {
@@ -1056,7 +1217,6 @@ func TestDropDatabaseWithoutBackup(t *testing.T) {
 		}
 	}
 
-	r.makeDB(name, 2)
 	for _, answer := range []string{"ya", "O'BRIEN", ""} {
 		var atPrompt string
 		code, out, errOut := r.runHook(answer+"\n", func(s string) { atPrompt = s }, name, "--tanpa-cadangan")

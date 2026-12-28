@@ -5333,8 +5333,8 @@ Bila sesuatu tidak berjalan biasa:
   dibuat (<sebab>); tidak ada yang dihapus. Perbaiki sebabnya atau pakai
   folder lain dengan --ke <folder>, lalu jalankan perintah ini lagi." Bila `mysqldump` sudah
   tersambung lalu MySQL sendiri menolak membaca database itu (nama yang
-  tidak bisa dipakai `mysqldump`, misalnya yang memuat tanda kutip, atau
-  tabel yang tidak terbaca), teksnya "Cadangan database <nama> tidak bisa
+  tidak bisa dipakai `mysqldump`, misalnya pada MySQL 8.0 yang memuat tanda
+  kutip, atau tabel yang tidak terbaca), teksnya "Cadangan database <nama> tidak bisa
   dibuat (<sebab>); tidak ada yang dihapus. Bila database itu memang tidak
   diperlukan lagi, jalankan: sudo dbpanel agent drop-database <nama>
   --tanpa-cadangan". Bila nama itu memuat karakter yang tidak bisa

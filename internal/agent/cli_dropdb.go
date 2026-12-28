@@ -786,12 +786,16 @@ type dumpStats struct {
 const lineHead = 1024
 
 // scanDump reads a mysqldump --databases dump of database name from r,
-// writing every byte to h as well.
+// writing every byte to h as well. A name holding a newline is written as
+// it is (measured: mysqldump 9.7.4 dumps such a database), so the CREATE
+// DATABASE statement looked for may span lines; it must still start a line
+// and hold the name byte for byte.
 func scanDump(r io.Reader, h hash.Hash, name string) (dumpStats, error) {
 	var st dumpStats
 	createDB := "CREATE DATABASE /*!32312 IF NOT EXISTS*/ " + quoteIdent(name) + " "
 	br := bufio.NewReaderSize(io.TeeReader(r, h), 64<<10)
 	var head []byte
+	matched := 0 // bytes of createDB that the lines just before matched
 	for {
 		chunk, err := br.ReadSlice('\n')
 		st.size += int64(len(chunk))
@@ -814,8 +818,8 @@ func scanDump(r io.Reader, h hash.Hash, name string) (dumpStats, error) {
 			case !st.open && strings.HasPrefix(line, "CREATE TABLE "):
 				st.tables++
 			}
-			if strings.HasPrefix(line, createDB) {
-				st.database = true
+			if !st.database {
+				st.database, matched = matchStatement(createDB, matched, string(head))
 			}
 			st.last = line
 		}
@@ -823,6 +827,25 @@ func scanDump(r io.Reader, h hash.Hash, name string) (dumpStats, error) {
 		if err != nil {
 			return st, nil
 		}
+	}
+}
+
+// matchStatement matches the next line of a dump (with its newline, when it
+// has one) against want, of which matched bytes were found in the lines
+// just before. It reports whether want is now complete, else how much of it
+// is matched; a line that does not go on with it may start it again.
+func matchStatement(want string, matched int, line string) (bool, int) {
+	for {
+		rest := want[matched:]
+		switch {
+		case strings.HasPrefix(line, rest):
+			return true, 0
+		case strings.HasSuffix(line, "\n") && strings.HasPrefix(rest, line):
+			return false, matched + len(line)
+		case matched == 0:
+			return false, 0
+		}
+		matched = 0
 	}
 }
 
