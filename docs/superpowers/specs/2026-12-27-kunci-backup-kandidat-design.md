@@ -57,3 +57,15 @@ melapor ada pemegang kunci → pekerjaan berhenti sebelum `lockForPromote` dikir
 terbaca → berhenti dengan teks "pemeriksaan gagal". Ujung-ke-ujung: uji seperti
 `TestE2EPromoteRefusedDuringBackupLock` tetapi kuncinya di kandidat; master tidak pernah
 baca-saja. README dan Panduan: kalimat peringatan yang ada diganti dengan perilaku baru.
+
+## Catatan pelaksanaan
+
+- Server kandidat yang sama sekali tidak mencatat kunci ini (`performance_schema` mati, atau
+  pencatatan kunci metadata mati): pemeriksaan dianggap **tidak bisa dilakukan**, bukan penolakan.
+  Promote, terencana maupun darurat, berjalan terus dengan peringatan di log pekerjaan. Di server
+  seperti itu cacat lama tetap bisa terjadi; README dan Panduan menyebutnya.
+- Pembacaan yang **gagal** (galat, waktu habis): promote terencana berhenti sebelum master
+  disentuh dan boleh diulang; promote darurat hanya memperingatkan dan berjalan terus, karena
+  menghentikannya bisa berarti tidak ada server yang bisa ditulis.
+- Agent versi lama yang belum mengenal pemeriksaan ini: promote berjalan seperti sebelumnya dengan
+  peringatan di log pekerjaan.
