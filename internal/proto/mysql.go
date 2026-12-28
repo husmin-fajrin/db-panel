@@ -523,6 +523,9 @@ const (
 	// PhraseCertSaveUnknown: whether the certificate settings are saved
 	// could not be read.
 	PhraseCertSaveUnknown = "apa yang terjadi bila MySQL dimulai ulang belum diketahui"
+	// PhraseMySQLUnasked: MySQL did not answer the agent's questions about
+	// the certificate (it may be stopped, hung, full or refusing the login).
+	PhraseMySQLUnasked = "agent tidak berhasil bertanya ke MySQL"
 )
 
 // TLSInstallResult is the answer to mysql.tlsInstall.

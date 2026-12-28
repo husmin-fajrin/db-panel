@@ -552,6 +552,10 @@ func (r *rotation) undo() error {
 	return first
 }
 
+// errMySQLUnasked marks a failure to ask MySQL itself, as against a failure
+// to read what a MySQL that answered keeps on disk.
+var errMySQLUnasked = errors.New("MySQL tidak menjawab")
+
 // tlsSaved reports whether a restart of MySQL would load the files of
 // TLSDir(l): mysqld-auto.cnf, in the data directory the running server
 // names, holds all three settings with those paths. No file is nothing
@@ -564,7 +568,7 @@ func (r *rotation) undo() error {
 func tlsSaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 	var datadir string
 	if err := db.QueryRowContext(ctx, "SELECT @@global.datadir").Scan(&datadir); err != nil {
-		return false, fmt.Errorf("baca datadir: %w", err)
+		return false, fmt.Errorf("%w: baca datadir: %w", errMySQLUnasked, err)
 	}
 	if datadir == "" {
 		return false, errors.New("datadir MySQL kosong")
@@ -610,8 +614,11 @@ func tlsSaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 // while a restart would load something else. An error is "unknown".
 func tlsUnsaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 	vars, err := readTLSVars(ctx, db)
-	if err != nil || vars != installedVars(l) {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errMySQLUnasked, err)
+	}
+	if vars != installedVars(l) {
+		return false, nil
 	}
 	saved, err := tlsSaved(ctx, db, l)
 	return err == nil && !saved, err
@@ -631,9 +638,17 @@ func withUnsavedTLS(ctx context.Context, h Host, cause error) error {
 	if err == nil {
 		defer db.Close()
 		unsaved, err = tlsUnsaved(ctx, db, h.Layout())
+	} else {
+		err = fmt.Errorf("%w: %w", errMySQLUnasked, err)
 	}
 	var msg, why string
 	switch {
+	case errors.Is(err, errMySQLUnasked):
+		msg = proto.PhraseMySQLUnasked + ", jadi apakah pengaturan sertifikatnya sudah tersimpan belum diketahui. Sebab: "
+		// Not the marker: only what the driver or the login said.
+		if said := strings.TrimPrefix(err.Error(), errMySQLUnasked.Error()+": "); !strings.Contains(cause.Error(), said) {
+			why = " (pemeriksaan: " + said + ")"
+		}
 	case err != nil:
 		msg = "agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL sudah tersimpan, jadi " +
 			proto.PhraseCertSaveUnknown + ". Sebab: "

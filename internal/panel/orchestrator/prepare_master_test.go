@@ -213,6 +213,10 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 	const unknownThird = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
 		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
 		"sebelum Ulangi berhasil."
+	unasked := proto.PhraseMySQLUnasked + ", jadi belum diketahui. Sebab: dial tcp 127.0.0.1:3306: connect: connection refused"
+	const unaskedThird = "Agent tidak berhasil bertanya ke MySQL di server itu, jadi apakah pengaturan sertifikatnya sudah " +
+		"tersimpan belum diketahui. Nyalakan MySQL di server itu bila mati, mulai ulang bila macet, atau tunggu bila " +
+		"sambungannya penuh (bila sebabnya login admin ditolak, klik Hubungkan MySQL di halaman server itu)."
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
 	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
@@ -226,6 +230,7 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 		"new certificate kept":    {newKept, want(label+newKept, keptThird)},
 		"new certificate unsaved": {unsaved, want(label+unsaved, unsavedThird)},
 		"saved state unknown":     {unknown, want(label+unknown, unknownThird)},
+		"MySQL not answering":     {unasked, want(label+unasked, unaskedThird)},
 		"unsaved and not back":    {unsaved + "; " + notBack, want(label+unsaved+"; "+notBack, unsavedThird)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -872,6 +877,10 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 	const unknownThird = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
 		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
 		"sebelum Ulangi berhasil."
+	unasked := proto.PhraseMySQLUnasked + ", jadi belum diketahui. Sebab: dial tcp 127.0.0.1:3306: connect: connection refused"
+	const unaskedThird = "Agent tidak berhasil bertanya ke MySQL di server itu, jadi apakah pengaturan sertifikatnya sudah " +
+		"tersimpan belum diketahui. Nyalakan MySQL di server itu bila mati, mulai ulang bila macet, atau tunggu bila " +
+		"sambungannya penuh (bila sebabnya login admin ditolak, klik Hubungkan MySQL di halaman server itu)."
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
 	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
@@ -890,6 +899,8 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 			exactly(wantP530(label+unsaved, unsavedThird))},
 		"saved state unknown": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", unknown) },
 			exactly(wantP530(label+unknown, unknownThird))},
+		"MySQL not answering": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", unasked) },
+			exactly(wantP530(label+unasked, unaskedThird))},
 		"client certificates": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", refusal) }, exactly(label + refusal + ". " + wantP532)},
 		"many accounts": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", longRefusal) },
 			func(t *testing.T, got string) { wantContains(t, got, "pengguna@10.0.0.9", wantP532) }},
@@ -1195,5 +1206,67 @@ func TestPrepareMasterForeignCheckLogin(t *testing.T) {
 		if inv, err := e.st.GetInventory(fa.id); err != nil || inv.MasterReady {
 			t.Errorf("MasterReady = %v (%v), want false", inv.MasterReady, err)
 		}
+	}
+}
+
+// TestPrepareMasterCertStateNotKnown: after an install whose outcome was
+// never proven, a later failure the agent says nothing about (or that never
+// reaches it) must not call the old certificate unchanged. A recorded
+// install ends that.
+func TestPrepareMasterCertStateNotKnown(t *testing.T) {
+	const label = "Pesan dari agent db-master (bukan dari panel): "
+	const third = "Data tidak diubah, tetapi panel belum tahu keadaan sertifikat di server ini, karena sebuah " +
+		"pemasangan sertifikat di sana belum dipastikan hasilnya; pemasangan yang berhasil akan memastikannya."
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	lost := func(on bool) {
+		fa.mu.Lock()
+		fa.dropReply = map[string]bool{"mysql.tlsInstall": on}
+		fa.mu.Unlock()
+	}
+	lost(true)
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	unsure(t, j.Error)
+	lost(false)
+
+	// Ulangi fails before the install is sent.
+	fa.mu.Lock()
+	request := fa.script["mysql.tlsRequest"]
+	fa.mu.Unlock()
+	fa.fail("mysql.tlsRequest", "disk penuh")
+	e.retry(id)
+	j, _ = e.waitJob(id, store.JobFailed)
+	exactly(wantP530(label+"disk penuh", third))(t, j.Error)
+	// A new job knows it too.
+	id2, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ = e.waitJob(id2, store.JobFailed)
+	exactly(wantP530(label+"disk penuh", third))(t, j.Error)
+
+	// An install that is recorded settles it.
+	fa.mu.Lock()
+	if request == nil {
+		delete(fa.script, "mysql.tlsRequest")
+	} else {
+		fa.script["mysql.tlsRequest"] = request
+	}
+	fa.mu.Unlock()
+	e.retry(id2)
+	e.waitJob(id2, store.JobSucceeded)
+	fa.fail("mysql.tlsRequest", "disk penuh")
+	id3, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ = e.waitJob(id3, store.JobFailed)
+	if strings.Contains(j.Error, third) || !strings.Contains(j.Error, "tidak berubah") {
+		t.Errorf("after a recorded install: %q", j.Error)
 	}
 }

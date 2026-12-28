@@ -83,6 +83,16 @@ const (
 	textCertSaveUnknown = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
 		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
 		"sebelum Ulangi berhasil."
+	// textCertMySQLUnasked is P877, the third sentence when MySQL did not
+	// answer the agent: nothing is forbidden, as Ulangi needs a MySQL that
+	// answers.
+	textCertMySQLUnasked = "Agent tidak berhasil bertanya ke MySQL di server itu, jadi apakah pengaturan sertifikatnya " +
+		"sudah tersimpan belum diketahui. Nyalakan MySQL di server itu bila mati, mulai ulang bila macet, atau tunggu bila " +
+		"sambungannya penuh (bila sebabnya login admin ditolak, klik Hubungkan MySQL di halaman server itu)."
+	// textCertStateUnknown is P878, the third sentence when an install on
+	// this server was never proven and this failure says nothing about it.
+	textCertStateUnknown = "Data tidak diubah, tetapi panel belum tahu keadaan sertifikat di server ini, karena sebuah " +
+		"pemasangan sertifikat di sana belum dipastikan hasilnya; pemasangan yang berhasil akan memastikannya."
 	// textClientCert is P532, after the agent's words naming the accounts.
 	textClientCert = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu " +
 		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
@@ -165,12 +175,17 @@ func (jr *jobRun) masterCertError(cause error) error {
 	// The restart warning first: it is what must not be lost.
 	case strings.Contains(said, proto.PhraseNewCertUnsaved):
 		third = textCertNewUnsaved
+	case strings.Contains(said, proto.PhraseMySQLUnasked):
+		third = textCertMySQLUnasked
 	case strings.Contains(said, proto.PhraseCertSaveUnknown):
 		third = textCertSaveUnknown
 	case strings.Contains(said, proto.PhraseOldCertNotBack):
 		third = textCertNotBack
 	case strings.Contains(said, proto.PhraseNewCertKept):
 		third = textCertNewKept
+	// "Tidak berubah" only where no install on this server is left open.
+	case jr.r.certUnproven(jr.job.ServerID):
+		third = textCertStateUnknown
 	}
 	return stepError(fmt.Sprintf(format, name, fitCause(cause, format, name, "", third), third))
 }

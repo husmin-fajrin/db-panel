@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -133,8 +134,10 @@ func (r *Runner) installReplicaCert(ctx context.Context, serverID int64) error {
 	if r.d.MySQLCA == nil {
 		return errors.New("penerbit sertifikat MySQL panel tidak tersedia")
 	}
+	answered := false // the last call's failure was answered, or never sent
 	call := func(cmd string, params, result any) error {
 		err := r.directCallInto(ctx, serverID, cmd, params, result)
+		answered = err != nil && (promoteStartRefused(err) || hub.NotSent(err))
 		if old := r.oldAccountAgent(serverID, err); old != nil {
 			return old
 		}
@@ -159,14 +162,23 @@ func (r *Runner) installReplicaCert(ctx context.Context, serverID int64) error {
 	if err != nil {
 		return err
 	}
+	unproven, err := r.beginCertInstall(serverID)
+	if err != nil {
+		return err
+	}
 	var res proto.TLSInstallResult
 	if err := call("mysql.tlsInstall", proto.TLSInstallParams{CertPEM: string(certPEM),
 		CAPEM: string(r.d.MySQLCA.CAPEM()), VerifyHost: srv.Address}, &res); err != nil {
+		r.certInstallFailed(serverID, unproven, answered, err)
 		return err
 	}
 	if err := matchIssuedSerial(string(certPEM), res.Serial); err != nil {
 		return err
 	}
-	return r.d.Store.SetServerTLS(store.ServerTLS{ServerID: serverID, CertSerial: res.Serial, NotAfter: res.NotAfter,
-		InstalledAt: r.now(), Hosts: certNames(string(certPEM))})
+	if err := r.d.Store.SetServerTLS(store.ServerTLS{ServerID: serverID, CertSerial: res.Serial, NotAfter: res.NotAfter,
+		InstalledAt: r.now(), Hosts: certNames(string(certPEM))}); err != nil {
+		return err
+	}
+	r.certInstallRecorded(serverID)
+	return nil
 }

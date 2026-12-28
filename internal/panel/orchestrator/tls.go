@@ -6,8 +6,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -244,10 +246,15 @@ func (jr *jobRun) tlsInstall(ctx context.Context, serverID int64) (outcome, erro
 	if err != nil {
 		return outcome{}, err
 	}
+	unproven, err := jr.r.beginCertInstall(serverID)
+	if err != nil {
+		return outcome{}, err
+	}
 	var res proto.TLSInstallResult
 	if err := jr.tlsCall(ctx, serverID, "mysql.tlsInstall", proto.TLSInstallParams{
 		CertPEM: jr.st.TLSCert, CAPEM: string(jr.r.d.MySQLCA.CAPEM()), VerifyHost: srv.Address,
 	}, &res); err != nil {
+		jr.r.certInstallFailed(serverID, unproven, jr.lastRefused || jr.lastNotSent, err)
 		if !jr.lastRefused && !jr.lastNotSent {
 			return outcome{}, certUnsureError{err}
 		}
@@ -262,10 +269,59 @@ func (jr *jobRun) tlsInstall(ctx context.Context, serverID int64) (outcome, erro
 		InstalledAt: jr.r.now(), Hosts: certNames(jr.st.TLSCert)}); err != nil {
 		return outcome{}, certUnsureError{err}
 	}
+	jr.r.certInstallRecorded(serverID)
 	jr.st.TLSCSR, jr.st.TLSCert = "", ""
 	jr.save()
 	jr.logf("info", "Sertifikat MySQL terpasang di %s dan langsung dipakai, tanpa restart MySQL.", srv.Name)
 	return done("terpasang; berlaku sampai %s", res.NotAfter.Format(time.DateOnly)), nil
+}
+
+// settingCertUnproven, followed by a server's id, is set while the panel
+// does not know what certificate that server holds: from the moment an
+// install is sent until one is recorded, or until the agent answers that
+// this one left things as they were and none before it was open. It is kept
+// per server, as the next job must know it too.
+const settingCertUnproven = "mysql_cert_unproven:"
+
+// certUnproven reports whether settingCertUnproven is set; a setting that
+// cannot be read is set.
+func (r *Runner) certUnproven(serverID int64) bool {
+	v, err := r.d.Store.GetSetting(settingCertUnproven + strconv.FormatInt(serverID, 10))
+	return err != nil || v != ""
+}
+
+// beginCertInstall records that an install is about to be sent to serverID
+// and returns whether an earlier one was still open.
+func (r *Runner) beginCertInstall(serverID int64) (unproven bool, err error) {
+	unproven = r.certUnproven(serverID)
+	if err := r.d.Store.SetSetting(settingCertUnproven+strconv.FormatInt(serverID, 10), "1"); err != nil {
+		return unproven, fmt.Errorf("catat pemasangan sertifikat MySQL: %w", err)
+	}
+	return unproven, nil
+}
+
+// certInstallFailed closes the install that failed with err when nothing is
+// left open: answered (the agent refused it, or it never left the panel),
+// none was open before, and the agent says nothing about the state.
+func (r *Runner) certInstallFailed(serverID int64, unproven, answered bool, err error) {
+	if unproven || !answered {
+		return
+	}
+	for _, phrase := range []string{proto.PhraseOldCertNotBack, proto.PhraseNewCertKept, proto.PhraseNewCertUnsaved,
+		proto.PhraseCertSaveUnknown, proto.PhraseMySQLUnasked} {
+		if strings.Contains(err.Error(), phrase) {
+			return
+		}
+	}
+	r.certInstallRecorded(serverID)
+}
+
+// certInstallRecorded clears settingCertUnproven. A write that fails leaves
+// it set, which only makes a later failure say less.
+func (r *Runner) certInstallRecorded(serverID int64) {
+	if err := r.d.Store.SetSetting(settingCertUnproven+strconv.FormatInt(serverID, 10), ""); err != nil {
+		slog.Warn("clear mysql certificate mark", "server", serverID, "err", err)
+	}
 }
 
 // certSerial is the serial of the PEM certificate certPEM as agents
