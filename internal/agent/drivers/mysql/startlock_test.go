@@ -291,7 +291,9 @@ func TestStartLockPrefixedInitFileNotLocked(t *testing.T) {
 		{out: "--init_file=" + lock, locked: true},
 		{out: "--init_file=" + lock + " --skip-init-file", reason: "opsi --skip-init-file dibaca sesudah baris agent; kunci start tidak terjamin"},
 		{out: "--init_file=" + lock + " --loose-init-file=/op/x.sql", reason: "opsi --loose-init-file=/op/x.sql dibaca sesudah baris agent"},
-		{out: "--loose-init-file=" + lock},
+		// The lock is named, only not by the agent's own line.
+		{out: "--loose-init-file=" + lock, reason: "baris init_file agent tidak dibaca mysqld; --print-defaults hanya memuat --loose-init-file=" + lock + ", yang ditulis di luar agent"},
+		{out: "--skip-init-file=" + lock + " --init_file=/op/b.sql", reason: "--print-defaults hanya memuat --skip-init-file=" + lock + ", yang ditulis di luar agent"},
 		{out: "--init_file=" + lock + " --maximum-init-file=/op/y.sql", reason: "opsi --maximum-init-file=/op/y.sql membuat MySQL menolak menyala; kunci start tidak terjamin"},
 		{out: "--maximum-init-file=/op/y.sql --init_file=" + lock, reason: "opsi --maximum-init-file=/op/y.sql membuat MySQL menolak menyala; kunci start tidak terjamin"},
 		{out: "--loose-maximum-init-file=/op/y.sql --init_file=" + lock, reason: "opsi --loose-maximum-init-file=/op/y.sql membuat MySQL menolak menyala"},

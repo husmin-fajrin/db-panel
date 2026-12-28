@@ -1292,6 +1292,10 @@ func checkStartLock(ctx context.Context, h Host) proto.StartLockState {
 	return st
 }
 
+// textStartLockOnlyPrefixed is P896: the argument that names the lock file
+// with a prefix, which the agent's own line never has.
+const textStartLockOnlyPrefixed = "baris init_file agent tidak dibaca mysqld; --print-defaults hanya memuat %s, yang ditulis di luar agent"
+
 // judgeInitFiles applies the start lock's rules to one --print-defaults
 // run: the agent's file at path must be the last init_file argument, with
 // no prefix, no maximum- prefix on any of them, readable by mysqld's user.
@@ -1319,6 +1323,11 @@ func judgeInitFiles(opts effectiveOpts, path string) (operator []string, reason 
 	}
 	switch {
 	case last < 0:
+		for _, a := range args {
+			if a.Value == path {
+				return operator, fmt.Sprintf(textStartLockOnlyPrefixed, a.Raw)
+			}
+		}
 		return operator, fmt.Sprintf("baris init_file agent tidak dibaca mysqld (--print-defaults tidak memuat %s)", path)
 	case last != len(args)-1 && args[len(args)-1].Prefix != "":
 		return operator, fmt.Sprintf("opsi %s dibaca sesudah baris agent; kunci start tidak terjamin", args[len(args)-1].Raw)

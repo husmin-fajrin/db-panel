@@ -4507,7 +4507,10 @@ dibaca dengan semua awalan yang diterima mysqld (`loose-`, `skip-`,
 `disable-`, `enable-`, `maximum-`). `init_file` berawalan yang dibaca
 sesudah baris agent membuat kunci "belum terjamin". Awalan `maximum-` pada
 `init_file` di mana pun juga membuat kunci "belum terjamin": mysqld menolak
-menyala dengan opsi itu. Home akun layanan di atau di bawah `/home`, `/root`
+menyala dengan opsi itu. Bila berkas kunci hanya disebut oleh opsi berawalan yang
+ditulis orang (misalnya `--loose-init-file`), alasannya berbunyi: "baris
+init_file agent tidak dibaca mysqld; --print-defaults hanya memuat <opsi>,
+yang ditulis di luar agent". Home akun layanan di atau di bawah `/home`, `/root`
 atau `/run/user` yang tidak bisa didaftar agent, atau kosong, membuat kunci
 "belum terjamin" juga: `ProtectHome` di unit systemd agent menyembunyikan
 direktori itu, jadi `~/.my.cnf` di sana tidak bisa diperiksa. Akun layanan
