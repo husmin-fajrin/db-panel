@@ -31,7 +31,8 @@ func TestServerPageShowsReplicaPortsFull(t *testing.T) {
 	}
 	view(1800000000, "master", time.Now())
 	wantBody(t, get(), "data-replica-ports-full", "Daftar port replika di server ini penuh sejak ", "(8 port)",
-		"sudo dbpanel agent forget-replica-port semua")
+		"sudo dbpanel agent forget-replica-port semua",
+		"sudo dbpanel agent forget-replica-port &lt;port&gt;, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua")
 	view(0, "master", time.Now())
 	wantNoBody(t, get(), "data-replica-ports-full")
 	view(1800000000, "replica", time.Now())

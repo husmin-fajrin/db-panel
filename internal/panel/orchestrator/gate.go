@@ -920,9 +920,8 @@ const (
 	textReplicaPortsFull = "Daftar port replika di master %s penuh sejak %s (%d port), jadi agent menolak mengunci master ini untuk promote terencana."
 	// textReplicaPortsFullFix is P875.
 	textReplicaPortsFullFix = "Di server master jalankan sudo dbpanel agent forget-replica-port semua (tanda penuh dihapus, dan hanya port " +
-		"yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. Bila " +
-		"daftarnya penuh lagi, hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port " +
-		"<port>, atau lepas replika yang memakainya (Lepas replika di panel)."
+		"yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. " +
+		"Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 )
 
 // replicaPortsRow: red while the master's live report says its replica port

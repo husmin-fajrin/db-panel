@@ -33,6 +33,27 @@ func listeningPort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// mysqlPort is a 127.0.0.1 port that greets as a MySQL server does.
+func mysqlPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Write([]byte{0x4a, 0, 0, 0, 0x0a, '8', 0})
+			c.Close()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
 // forgetPortsFiles points forget-replica-port at its own files, holding
 // hosts and ports (and the full mark when full).
 func forgetPortsFiles(t *testing.T, hosts []string, ports []int, full bool) (portsPath string, run func(args ...string) (int, string, string)) {
@@ -65,11 +86,12 @@ func forgetPortsFiles(t *testing.T, hosts []string, ports []int, full bool) (por
 	}
 }
 
-// TestForgetAllKeepsPortsInUse (R-119): "semua" drops only a port no host of
-// the replicas-seen file listens on; a port that answers stays, with the
-// by-number command as its exit, and the full mark goes.
+// TestForgetAllKeepsPortsInUse (R-119): "semua" drops a port every host of
+// the replicas-seen file refuses while answering as MySQL on another one; a
+// port that answers stays, with the by-number command as its exit, and the
+// full mark goes.
 func TestForgetAllKeepsPortsInUse(t *testing.T) {
-	used, unused := listeningPort(t), closedPort(t)
+	used, unused := mysqlPort(t), closedPort(t)
 	ports, run := forgetPortsFiles(t, []string{"127.0.0.1"}, []int{used, unused}, true)
 	code, out, errOut := run("forget-replica-port", "semua")
 	if code != 0 {
@@ -125,5 +147,80 @@ func TestForgetAllKeepsWhenNothingCanBeProved(t *testing.T) {
 				t.Errorf("replica-ports-seen = %q, %v; want port %d kept", b, err, port)
 			}
 		})
+	}
+}
+
+// TestForgetAllKeepsWhenHostIsNotUp: a refused connection proves nothing
+// about a host that answers as MySQL on no recorded port: its MySQL may
+// only be stopped (and come back writable).
+func TestForgetAllKeepsWhenHostIsNotUp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other func(*testing.T) int // the other recorded port, 0: none
+	}{
+		{name: "MySQL stopped"},
+		{name: "another program answers", other: listeningPort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stopped := closedPort(t)
+			list := []int{stopped}
+			if tc.other != nil {
+				list = append(list, tc.other(t))
+			}
+			ports, run := forgetPortsFiles(t, []string{"127.0.0.1"}, list, false)
+			code, out, errOut := run("forget-replica-port", "semua")
+			for _, want := range []string{
+				fmt.Sprintf("port %d: dipertahankan; tidak terbukti tidak dipakai: 127.0.0.1:%d menolak sambungan", stopped, stopped),
+				fmt.Sprintf("sudo dbpanel agent forget-replica-port %d", stopped),
+			} {
+				if code != 0 || !strings.Contains(out, want) {
+					t.Errorf("semua = %d, %q; lacks %q:\n%s", code, errOut, want, out)
+				}
+			}
+			if b, _ := os.ReadFile(ports); !strings.Contains(string(b), fmt.Sprintf("%d ", stopped)) {
+				t.Errorf("replica-ports-seen = %q; want %d kept", b, stopped)
+			}
+		})
+	}
+}
+
+// fullOrder is the order of commands that ends a full list that filled
+// again: by number, then "semua", which alone removes the full mark.
+const fullOrder = "sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua"
+
+// TestFullMarkExits: removing one port keeps the full mark and the output
+// says which command removes it; "semua" with eight ports left names the
+// order that works.
+func TestFullMarkExits(t *testing.T) {
+	var list []int
+	for range 8 {
+		list = append(list, mysqlPort(t))
+	}
+	ports, run := forgetPortsFiles(t, []string{"127.0.0.1"}, list, true)
+	code, out, errOut := run("forget-replica-port", "semua")
+	if code != 0 || !strings.Contains(out, fullOrder) {
+		t.Errorf("semua with 8 ports in use = %d, %q; lacks the order:\n%s", code, errOut, out)
+	}
+	b, err := os.ReadFile(ports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ports, append(b, []byte("\npenuh "+time.Now().UTC().Format(time.RFC3339)+"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = run("forget-replica-port", fmt.Sprint(list[0]))
+	if code != 0 || !strings.Contains(out, "tanda daftar port penuh masih ada") ||
+		!strings.Contains(out, "sudo dbpanel agent forget-replica-port semua") || !strings.Contains(out, "masih tersambung") {
+		t.Errorf("by number while full = %d, %q:\n%s", code, errOut, out)
+	}
+	if b, _ := os.ReadFile(ports); !strings.Contains(string(b), "penuh") {
+		t.Errorf("by number cleared the mark: %q", b)
+	}
+	code, out, errOut = run("forget-replica-port", "semua")
+	if code != 0 {
+		t.Fatalf("semua = %d, %q, %q", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(ports); strings.Contains(string(b), "penuh") {
+		t.Errorf("semua left the mark: %q", b)
 	}
 }

@@ -1588,8 +1588,11 @@ host itu, jadi bila replika itu ternyata sudah menjadi master, master ini
 bisa terbuka dan ada dua master.
 
 `forget-replica-port semua` hanya menghapus port yang terbukti tidak dipakai:
-agent mencoba menyambung (TCP saja, tanpa login) ke port itu pada setiap host
-di daftar replika, dan port dihapus hanya bila setiap host menolak sambungan.
+agent mencoba menyambung (TCP, membaca salam MySQL, tanpa login) ke setiap port
+di daftar pada setiap host di daftar replika. Port dihapus hanya bila setiap
+host menolak sambungan ke port itu dan host itu menjawab sebagai MySQL di port
+lain yang dicatat. Host yang menolak tanpa menjawab di port mana pun bisa saja
+hanya sedang mematikan MySQL-nya, jadi portnya dipertahankan.
 Port yang dijawab, atau yang tidak bisa dipastikan (host mati, tidak menjawab
 atau tidak terjangkau, nama tidak bisa diterjemahkan, daftar replika kosong
 atau tidak terbaca), dipertahankan. Pemeriksaan dibatasi 64 sambungan, 5 detik
@@ -1604,7 +1607,8 @@ perintah mencetak salah satu dari dua baris ini:
 Alasan yang mungkin:
 
 - "ada yang menjawab di <alamat:port>"
-- "tidak ada yang mendengarkan di port itu pada semua <jumlah> host di daftar replika"
+- "semua <jumlah> host di daftar replika menolak sambungan ke port itu, dan masing-masing menjawab sebagai MySQL di port lain yang dicatat"
+- "tidak terbukti tidak dipakai: <alamat:port> menolak sambungan, tetapi host itu tidak menjawab sebagai MySQL di port lain yang dicatat, jadi bisa saja MySQL-nya hanya sedang mati"
 - "tidak ada host di daftar replika (<berkas>), jadi tidak bisa dibuktikan bahwa port itu tidak dipakai"
 - "daftar replika tidak terbaca (<sebab>), jadi tidak bisa dibuktikan bahwa port itu tidak dipakai"
 - "host di daftar replika terlalu banyak untuk diperiksa (paling banyak 64 alamat:port sekali jalan)"
@@ -1616,14 +1620,23 @@ Sesudahnya, sesuai keadaan, perintah menulis "tidak ada port yang dihapus";
 "tanda daftar port penuh dihapus. Port yang tadinya tidak muat di daftar tidak
 diperiksa perintah ini: replika di port seperti itu baru masuk daftar bila
 tersambung ke master ini."; "daftar masih berisi <jumlah> port (paling banyak
-8): bila replika di port lain tersambung, daftar akan ditandai penuh lagi.
-Hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel
-agent forget-replica-port <port>, atau lepas replika yang memakainya (Lepas
-replika di panel)."; dan "Perhatian: port yang dihapus tidak masuk daftar lagi
-dengan sendirinya. Bila MySQL sebuah replika di port itu sedang mati saat
-diperiksa, sambungkan lagi replika itu (atau pastikan sudah dipensiunkan)
-sebelum promosi terencana berikutnya; kalau tidak, replika itu tidak dibaca
-sebelum master dibuka."
+8): bila replika di port lain tersambung, daftar akan ditandai penuh lagi."
+diikuti urutan di bawah; dan "Port yang dihapus tidak masuk daftar lagi dengan
+sendirinya selama replikanya tidak tersambung ke master ini; port replika yang masih tersambung
+masuk daftar lagi dalam beberapa detik. Perhatian: port dihapus bila setiap host
+menolaknya dan menjawab sebagai MySQL di port lain. Bila sebuah host menjalankan
+dua MySQL dan yang di port itu sedang mati, atau firewall menolak hanya port itu,
+replika itu tidak dibaca sebelum master dibuka: sambungkan lagi replika seperti
+itu sebelum promosi terencana berikutnya."
+
+Tanda penuh sengaja tidak hilang bila satu port dihapus: tanda itu berarti ada
+port yang tidak sempat dicatat. `forget-replica-port <port>` saat tanda masih ada
+menulis: "tanda daftar port penuh masih ada, jadi promote terencana masih
+ditolak. Hapus tanda itu dengan: sudo dbpanel agent forget-replica-port semua".
+Penolakan kunci promote, peringatan di halaman server dan baris **Daftar port
+replika** menyebut urutan yang sama:
+
+"Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
 **Saat replika dipensiunkan, jalankan `forget-replica` untuk host itu di
 server master.** Daftar replika disimpan setahun, dan pada setiap promote
@@ -9171,9 +9184,9 @@ ini tidak tampil.
 
 Tertulis (merah): "Daftar port replika di master <server> penuh sejak <waktu> (<jumlah> port), jadi agent menolak mengunci master ini untuk promote terencana."
 
-Perbaikan: "Di server master jalankan sudo dbpanel agent forget-replica-port semua (tanda penuh dihapus, dan hanya port yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. Bila daftarnya penuh lagi, hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port <port>, atau lepas replika yang memakainya (Lepas replika di panel)."
+Perbaikan: "Di server master jalankan sudo dbpanel agent forget-replica-port semua (tanda penuh dihapus, dan hanya port yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
-Di halaman server: "Daftar port replika di server ini penuh sejak <waktu> (<jumlah> port), jadi agent menolak mengunci server ini untuk promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang."
+Di halaman server: "Daftar port replika di server ini penuh sejak <waktu> (<jumlah> port), jadi agent menolak mengunci server ini untuk promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang. Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
 #### Bekas replika
 

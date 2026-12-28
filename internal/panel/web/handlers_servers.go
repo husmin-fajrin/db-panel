@@ -1326,7 +1326,8 @@ func serverURL(id int64) string { return "/servers/" + strconv.FormatInt(id, 10)
 
 // textReplicaPortsFullPage is P876.
 const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak %s (%d port), jadi agent menolak mengunci server ini untuk " +
-	"promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang."
+	"promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang. " +
+	"Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
 // replicaPortsFullLine is P876 for a master's report that says its replica
 // port list is full (R-118), "" otherwise.

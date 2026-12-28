@@ -1307,6 +1307,13 @@ func portsGone(path string, ports []int) bool {
 	})
 }
 
+// ReplicaPortsFull reports whether the replica-ports file at path is marked
+// full: lockForPromote refuses then.
+func ReplicaPortsFull(path string) (bool, error) {
+	_, fullAt, err := readSeenPortsFull(path)
+	return !fullAt.IsZero(), err
+}
+
 // readSeenPorts parses the replica-ports file; lines it cannot parse (and
 // ports outside 1..65535) are skipped, a missing file is empty.
 func readSeenPorts(path string) (map[int]time.Time, error) {

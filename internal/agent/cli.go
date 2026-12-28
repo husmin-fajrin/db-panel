@@ -59,8 +59,7 @@ const usage = `Penggunaan:
                                                          diterima; portnya diabaikan)
   dbpanel agent forget-replica-port {<port>|semua} [--dir DIR]
                                                          hapus port dari daftar port replika; semua hanya
-                                                         menghapus port yang tidak didengarkan di satu pun
-                                                         host replika, dan menghapus tanda daftar port
+                                                         menghapus port yang terbukti tidak dipakai, dan menghapus tanda daftar port
                                                          penuh; port replika yang tidak tersambung tidak
                                                          masuk daftar lagi dengan sendirinya
   dbpanel agent approve <kode> [--dir DIR]               setujui bangun ulang server yang dikarantina;
@@ -1915,7 +1914,15 @@ func mainForgetReplicaPort(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "port %d dihapus dari daftar port replika; bila replika di port itu sekarang tidak tersambung "+
 		"ke master ini, port itu tidak masuk daftar lagi dengan sendirinya dan replika itu tidak dibaca sebelum master "+
-		"dibuka pada promosi terencana berikutnya\n", port)
+		"dibuka pada promosi terencana berikutnya; port replika yang masih tersambung masuk daftar lagi\n", port)
+	full, err := mysql.ReplicaPortsFull(cliSeenPortsPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "daftar port replika tidak terbaca sesudah diubah: %v\n", err)
+		return 1
+	}
+	if full {
+		fmt.Fprintln(stdout, textPortsMarkStays)
+	}
 	return 0
 }
 
@@ -1929,13 +1936,19 @@ const (
 	textPortsFullCleared = "tanda daftar port penuh dihapus. Port yang tadinya tidak muat di daftar tidak diperiksa perintah ini: " +
 		"replika di port seperti itu baru masuk daftar bila tersambung ke master ini."
 	// textPortsDroppedCaution is P871.
-	textPortsDroppedCaution = "Perhatian: port yang dihapus tidak masuk daftar lagi dengan sendirinya. Bila MySQL sebuah replika di port itu " +
-		"sedang mati saat diperiksa, sambungkan lagi replika itu (atau pastikan sudah dipensiunkan) sebelum promosi terencana " +
-		"berikutnya; kalau tidak, replika itu tidak dibaca sebelum master dibuka."
+	textPortsDroppedCaution = "Port yang dihapus tidak masuk daftar lagi dengan sendirinya selama replikanya tidak tersambung ke master ini; port replika " +
+		"yang masih tersambung masuk daftar lagi dalam beberapa detik. Perhatian: port dihapus bila setiap host menolaknya dan " +
+		"menjawab sebagai MySQL di port lain. Bila sebuah host menjalankan dua MySQL dan yang di port itu sedang mati, atau " +
+		"firewall menolak hanya port itu, replika itu tidak dibaca sebelum master dibuka: sambungkan lagi replika seperti itu " +
+		"sebelum promosi terencana berikutnya."
 	// textPortsStillFull is P872.
 	textPortsStillFull = "daftar masih berisi %d port (paling banyak %d): bila replika di port lain tersambung, daftar akan ditandai " +
-		"penuh lagi. Hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port <port>, " +
-		"atau lepas replika yang memakainya (Lepas replika di panel).\n"
+		"penuh lagi. " + textPortsFullAgain + "\n"
+	// textPortsFullAgain is P880.
+	textPortsFullAgain = "Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
+	// textPortsMarkStays is P881.
+	textPortsMarkStays = "tanda daftar port penuh masih ada, jadi promote terencana masih ditolak. Hapus tanda itu dengan: " +
+		"sudo dbpanel agent forget-replica-port semua"
 	// textPortsNoneDropped is P873.
 	textPortsNoneDropped = "tidak ada port yang dihapus"
 )

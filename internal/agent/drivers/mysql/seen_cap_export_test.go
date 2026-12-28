@@ -57,7 +57,7 @@ func SetOpenLogFile(f func(path string) (*os.File, error)) (restore func()) {
 	return func() { openLogFile = old }
 }
 
-// ProbeDial is the dialer of "forget-replica-port semua".
+// ProbeDial is how "forget-replica-port semua" asks an address.
 var ProbeDial = &probeDial
 
 // RecordSeen is recordSeen.

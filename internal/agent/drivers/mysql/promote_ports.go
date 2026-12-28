@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"slices"
@@ -11,26 +12,47 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // "forget-replica-port semua" (R-119) drops a port only when it is proved
-// unused: every host of the replicas-seen file refused a plain TCP
-// connection to it. Nothing logs in. It takes no lock: the guard is never
-// kept waiting by it. It is bounded: at most maxLockReads connections,
-// maxPeerReads at a time, peerTimeout each, probeBudget in all; a port
-// not tried within those bounds stays.
+// unused: every host of the replicas-seen file refused (or reset) a TCP
+// connection to it, and answered as MySQL on another recorded port, the rule
+// by which lockForPromote's reads leave a refused pair out
+// (unansweredAtLock). A host that answers nowhere may only have its MySQL
+// stopped, and that MySQL may come back writable. Nothing logs in: only the
+// start of what the server sends is read. It takes no lock: the guard is
+// never kept waiting by it. It is bounded: at most maxLockReads
+// connections, maxPeerReads at a time, peerTimeout each, probeBudget in
+// all; a port not tried within those bounds stays.
 
 // probeBudget bounds all of the resolving and connecting.
 const probeBudget = 30 * time.Second
 
-// probeDial connects to addr and closes; tests replace it.
-var probeDial = func(ctx context.Context, addr string) error {
-	d := net.Dialer{Timeout: peerTimeout}
+// probeDial connects to addr and reads the start of what the server sends:
+// greeted when it is a MySQL greeting or error packet (peerWire.greeted).
+// err is set only when the connection was not made. Tests replace it.
+var probeDial = func(ctx context.Context, addr string) (greeted bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, peerTimeout)
+	defer cancel()
+	var d net.Dialer
 	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return c.Close()
+	defer c.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := c.SetReadDeadline(deadline); err != nil {
+			return false, nil
+		}
+	}
+	// The header and the protocol byte. What does not come is no greeting.
+	head := make([]byte, 5)
+	n, _ := io.ReadFull(c, head)
+	wire := &peerWire{}
+	wire.note(head[:n])
+	return wire.greeted(), nil
 }
 
 // Why a port was dropped or kept, as forget-replica-port shows it.
@@ -38,7 +60,8 @@ const (
 	// textPortAnswered is P862.
 	textPortAnswered = "ada yang menjawab di %s"
 	// textPortUnused is P863.
-	textPortUnused = "tidak ada yang mendengarkan di port itu pada semua %d host di daftar replika"
+	textPortUnused = "semua %d host di daftar replika menolak sambungan ke port itu, dan masing-masing menjawab sebagai MySQL " +
+		"di port lain yang dicatat"
 	// textPortNoHost is P864.
 	textPortNoHost = "tidak ada host di daftar replika (%s), jadi tidak bisa dibuktikan bahwa port itu tidak dipakai"
 	// textPortHostsUnread is P865.
@@ -49,6 +72,9 @@ const (
 	textPortUnresolved = "nama %s tidak bisa diterjemahkan ke alamat, atau alamatnya terlalu banyak untuk diperiksa semua"
 	// textPortUnsure is P868.
 	textPortUnsure = "tidak bisa dipastikan apakah ada yang mendengarkan di %s (%s)"
+	// textPortHostNotUp is P879.
+	textPortHostNotUp = "tidak terbukti tidak dipakai: %s menolak sambungan, tetapi host itu tidak menjawab sebagai MySQL di port " +
+		"lain yang dicatat, jadi bisa saja MySQL-nya hanya sedang mati"
 	// textPortRecordedAgain is P869.
 	textPortRecordedAgain = "port itu baru saja dicatat lagi oleh agent"
 )
@@ -134,8 +160,9 @@ func probePorts(ctx context.Context, seenPath string, ports []int) []PortCheck {
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	// Every address of every host; a name with more than maxAddrsPerName
-	// cannot be asked in full, so it proves nothing.
-	var addrs []string
+	// cannot be asked in full, so it has none here and proves nothing.
+	addrs := map[string][]string{}
+	var all []string
 	unresolved := ""
 	for _, h := range hosts {
 		ips := []net.IP{net.ParseIP(h)}
@@ -153,55 +180,93 @@ func probePorts(ctx context.Context, seenPath string, ports []int) []PortCheck {
 			continue
 		}
 		for _, ip := range ips {
-			addrs = append(addrs, ip.String())
+			addrs[h] = append(addrs[h], ip.String())
 		}
+		all = append(all, addrs[h]...)
 	}
-	addrs = slices.Compact(slices.Sorted(slices.Values(addrs)))
-	errs := make([][]error, len(ports))
+	all = slices.Compact(slices.Sorted(slices.Values(all)))
+
+	type answer struct {
+		greeted bool
+		err     error
+	}
+	got := make([][]answer, len(ports)) // got[i][j]: ports[i] at all[j]
 	sem := make(chan struct{}, maxPeerReads)
 	var wg sync.WaitGroup
 	used := 0
 	for i, p := range ports {
-		if used+len(addrs) > maxLockReads {
+		if used+len(all) > maxLockReads {
 			checks[i].Why = tooMany
 			continue
 		}
-		used += len(addrs)
-		errs[i] = make([]error, len(addrs))
-		for j, a := range addrs {
+		used += len(all)
+		got[i] = make([]answer, len(all))
+		for j, a := range all {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				if errs[i][j] = ctx.Err(); errs[i][j] == nil {
-					errs[i][j] = probeDial(ctx, net.JoinHostPort(a, strconv.Itoa(p)))
+				r := &got[i][j]
+				if r.err = ctx.Err(); r.err == nil {
+					r.greeted, r.err = probeDial(ctx, net.JoinHostPort(a, strconv.Itoa(p)))
 				}
 			})
 		}
 	}
 	wg.Wait()
+
+	// The pairs as lockForPromote's reads give them to unansweredAtLock,
+	// which says which of them prove nothing.
+	var creds, dial []proto.PeerCred
+	var of []int
+	var sts []PeerState
+	listening := make([]string, len(ports)) // where something accepted
+	unsure := make([]string, len(ports))    // an error that is no refusal
+	refusedAt := map[string]string{}        // host:port -> an address that refused
 	for i, p := range ports {
-		if checks[i].Why != "" {
+		if got[i] == nil {
 			continue
 		}
-		answered, unsure := "", unresolved
-		for j, a := range addrs {
-			at := net.JoinHostPort(a, strconv.Itoa(p))
-			switch err := errs[i][j]; {
-			case err == nil:
-				if answered == "" {
-					answered = fmt.Sprintf(textPortAnswered, at)
+		for _, h := range hosts {
+			c := proto.PeerCred{Host: h, Port: p}
+			creds = append(creds, c)
+			for _, a := range addrs[h] {
+				r := got[i][slices.Index(all, a)]
+				at := net.JoinHostPort(a, strconv.Itoa(p))
+				refused := errors.Is(r.err, syscall.ECONNREFUSED) || errors.Is(r.err, syscall.ECONNRESET)
+				switch {
+				case r.err == nil:
+					listening[i] = at
+				case refused:
+					refusedAt[peerKey(c)] = at
+				case unsure[i] == "":
+					unsure[i] = fmt.Sprintf(textPortUnsure, at, cutText(r.err.Error(), maxPeerCause))
 				}
-			case !errors.Is(err, syscall.ECONNREFUSED):
-				if unsure == "" {
-					unsure = fmt.Sprintf(textPortUnsure, at, cutText(err.Error(), maxPeerCause))
-				}
+				dial, of = append(dial, dialAt(c, a)), append(of, len(creds)-1)
+				sts = append(sts, PeerState{Answered: r.greeted, Refused: refused})
 			}
 		}
+	}
+	unproven := map[int]string{} // port -> an address that refused it unproven
+	for _, u := range unansweredAtLock(creds, dial, of, sts, "") {
+		_, ps, err := net.SplitHostPort(u.Key)
+		port, perr := strconv.Atoi(ps)
+		if err == nil && perr == nil && unproven[port] == "" {
+			unproven[port] = refusedAt[u.Key]
+		}
+	}
+	for i, p := range ports {
+		if got[i] == nil {
+			continue
+		}
 		switch {
-		case answered != "":
-			checks[i].Why = answered
-		case unsure != "":
-			checks[i].Why = unsure
+		case listening[i] != "":
+			checks[i].Why = fmt.Sprintf(textPortAnswered, listening[i])
+		case unresolved != "":
+			checks[i].Why = unresolved
+		case unsure[i] != "":
+			checks[i].Why = unsure[i]
+		case unproven[p] != "":
+			checks[i].Why = fmt.Sprintf(textPortHostNotUp, unproven[p])
 		default:
 			checks[i].Dropped, checks[i].Why = true, fmt.Sprintf(textPortUnused, len(hosts))
 		}

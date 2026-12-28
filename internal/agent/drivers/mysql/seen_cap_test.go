@@ -209,7 +209,8 @@ func TestLockForPromoteFanOutBounded(t *testing.T) {
 			t.Fatalf("record = %v", err)
 		}
 		resp := r.dispatch("mysql.lockForPromote", params)
-		refused(t, r, dir, resp, "penuh", ports, "forget-replica-port semua")
+		refused(t, r, dir, resp, "penuh", ports, "forget-replica-port semua",
+			"sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua")
 	})
 }
 

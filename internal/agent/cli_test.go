@@ -1415,7 +1415,11 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	var many []int
-	for p := 20000; p < 20020; p++ {
+	// up is a port on which the host answers as MySQL, so that its refusals
+	// of the others prove them unused.
+	up := mysqlPort(t)
+	many = append(many, up)
+	for p := 20000; p < 20019; p++ {
 		many = append(many, p)
 	}
 	if err := mysql.RecordReplicaPortsSeen(ports, many, time.Now()); err == nil {
@@ -1438,9 +1442,10 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 	if code != 0 {
 		t.Errorf("forget-replica-port semua = %d, %q, %q", code, out, errOut)
 	}
-	// semua names what it removed: each port (the cap kept 20000-20007,
-	// 20000 is gone already), the full mark, the file, and the caution.
-	for p := 20001; p <= 20007; p++ {
+	// semua names what it removed: each port (the cap kept up and
+	// 20000-20006, 20000 is gone already), the full mark, the file, and the
+	// caution.
+	for p := 20001; p <= 20006; p++ {
 		if !strings.Contains(out, fmt.Sprintf("port %d: dihapus", p)) {
 			t.Errorf("forget-replica-port semua does not name removed port %d: %q", p, out)
 		}
@@ -1450,8 +1455,11 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 			t.Errorf("forget-replica-port semua lacks %q: %q", want, out)
 		}
 	}
-	if b, err := os.ReadFile(ports); err != nil || strings.TrimSpace(string(b)) != "" {
-		t.Errorf("replica-ports-seen after semua = %q, %v; want empty", b, err)
+	if b, err := os.ReadFile(ports); err != nil || !strings.HasPrefix(string(b), fmt.Sprintf("%d ", up)) || strings.Contains(string(b), "2000") {
+		t.Errorf("replica-ports-seen after semua = %q, %v; want only %d", b, err, up)
+	}
+	if code, out, errOut := run("forget-replica-port", fmt.Sprint(up), "--dir", dir); code != 0 {
+		t.Fatalf("forget-replica-port %d = %d, %q, %q", up, code, out, errOut)
 	}
 	// An empty record: nothing removed, said plainly.
 	code, out, errOut = run("forget-replica-port", "semua", "--dir", dir)
@@ -1462,7 +1470,7 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 	// A file holding more ports than the agent's cap (written by hand or
 	// by an older agent): every removed port is named, so the caution can
 	// be acted on for each.
-	var lines []string
+	lines := []string{fmt.Sprintf("%d %s", up, time.Now().UTC().Format(time.RFC3339))}
 	for p := 30001; p <= 30012; p++ {
 		lines = append(lines, fmt.Sprintf("%d %s", p, time.Now().UTC().Format(time.RFC3339)))
 	}
@@ -1470,7 +1478,7 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut = run("forget-replica-port", "semua", "--dir", dir)
-	if code != 0 || !strings.Contains(out, caution) || strings.Contains(out, "port lain") {
+	if code != 0 || !strings.Contains(out, caution) || strings.Contains(out, "daftar masih berisi") {
 		t.Errorf("forget-replica-port semua of 12 ports = %d, %q, %q", code, out, errOut)
 	}
 	for p := 30001; p <= 30012; p++ {

@@ -280,7 +280,8 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 		// it, and the guard would open writes past it.
 		return res, &commands.ParamError{Msg: fmt.Sprintf("daftar port replika %s penuh (%d port; port lain tidak masuk daftar sejak %s), "+
 			"jadi tidak semua replika bisa dibaca; master tidak dikunci. Periksa berkas itu, lalu jalankan di server ini: "+
-			"sudo dbpanel agent forget-replica-port semua (port replika yang tersambung masuk daftar lagi dalam beberapa detik)",
+			"sudo dbpanel agent forget-replica-port semua (port replika yang tersambung masuk daftar lagi dalam beberapa detik). "+
+			textLockPortsFullAgain,
 			d.seenPortsPath(), maxSeenPorts, fullAt.Local().Format(time.RFC3339))}
 	}
 	targets := lockReadTargets(p.Candidate, addr, p.Candidate.Port, d.recordedHosts(seenHosts), ports)
@@ -623,6 +624,9 @@ func notRefusal(err error) error {
 
 // writeLock is Pins.WriteLockIfNoneMarked; tests replace it.
 var writeLock = (*Pins).WriteLockIfNoneMarked
+
+// textLockPortsFullAgain is P882.
+const textLockPortsFullAgain = "Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
 // lockReadBudget bounds lockForPromote's reads of the other replicas,
 // well under the panel's two-minute call timeout, so a lock is never set

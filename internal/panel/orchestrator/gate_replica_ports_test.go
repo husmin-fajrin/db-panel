@@ -26,7 +26,8 @@ func TestGateReplicaPortsFull(t *testing.T) {
 	row := g.row(GatePromotePlanned, "replica_ports")
 	if row.Status != GateRed || row.Label != "Daftar port replika" ||
 		!strings.Contains(row.Detail, "db-master penuh sejak "+since.Local().Format("02-01-2006 15:04")+" (8 port)") ||
-		!strings.Contains(row.Fix, "sudo dbpanel agent forget-replica-port semua") {
+		!strings.Contains(row.Fix, "sudo dbpanel agent forget-replica-port semua") ||
+		!strings.Contains(row.Fix, "sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua") {
 		t.Errorf("row = %+v", row)
 	}
 	if !slices.Contains(g.gate(g.input(GatePromotePlanned)).RedKeys(), "replica_ports") {
