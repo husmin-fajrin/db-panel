@@ -540,7 +540,7 @@ func (m *Monitor) derive(id int64, s *serverState, now time.Time, fromReport boo
 		}
 		return
 	case store.RoleQuarantined:
-		m.apply(id, s, m.quarantinedStatus(id, s, now, fromReport), now)
+		m.apply(id, s, DeriveQuarantined(s.quarantinePending), now)
 		return
 	}
 	online := s.online || fromReport

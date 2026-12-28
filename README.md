@@ -2081,8 +2081,8 @@ tidak dikirim ke Telegram, kecuali jenis yang tidak pernah dibungkam
 karena bisa berarti kehilangan data atau dua master: master diduga
 tumbang, disk kritis, kunci replika terlepas, promote selesai sebagian,
 batas waktu kunci promote, master lama dikarantina, master tidak dipin,
-kunci promote master dipertahankan, master lama terbuka kembali, agent tidak
-masuk ke MySQL, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
+kunci promote master dipertahankan, agent tidak masuk ke MySQL, dan empat
+peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
 waktunya, jumlah peringatan yang terbuka selama senyap, dan daftarnya
@@ -4477,35 +4477,8 @@ namanya memuat `#`, tanda kutip, garis miring terbalik atau karakter kendali
 tidak dipakai untuk kunci start (baris opsi MySQL akan terpotong di sana);
 baris **Kunci start** lalu menulis alasannya. Halaman server master lama menampilkan baris
 **Kunci start**: "Terkunci", atau "belum terjamin" beserta alasannya; yang
-kedua membuka peringatan Kritis "master lama belum terjamin terkunci saat MySQL menyala.
-Selama agent-nya tidak tersambung, jangan
-nyalakan MySQL-nya; bila MySQL-nya sedang menyala, pastikan
-tidak ada aplikasi yang menulis ke server itu".
-
-**Master lama yang terbuka kembali.** Kunci karantina tersimpan di mesin
-master lama. Bila mesin itu dipulihkan dari snapshot atau salinan yang
-diambil sebelum promote, kuncinya ikut mundur. Bila laporan server yang
-dikarantina menunjukkan ia dipin master, tidak baca-saja penuh, atau tanpa
-kunci start, panel mengirim karantina yang sama lagi (tanpa bertanya, dengan
-jeda bila gagal; tidak selama Bangun ulang atau promote berjalan) dan
-membuka peringatan Kritis **Master lama terbuka kembali**: "Server <nama>
-yang sudah dikarantina melapor tidak terkunci lagi (sebagai master, bisa
-ditulis, atau tanpa kunci start). Kemungkinan ia dipulihkan dari salinan
-atau snapshot lama, atau kuncinya dilepas dengan tangan." Peringatan itu
-disusul "Karantina sudah terpasang lagi." atau "Karantina BELUM berhasil
-dipasang lagi; panel mencobanya lagi berkala, dan menunggu selama ada
-pekerjaan di server itu atau promote yang masih berjalan. Sekarang juga
-putuskan aplikasi dari server itu. Langkah darurat, jalankan di server itu:
-sudo dbpanel agent set-role quarantined.", lalu "Tulisan yang sempat masuk
-ke server itu selama terbuka tidak ada di master baru: periksa aplikasi mana
-yang tersambung ke sana." Sesudah terpasang lagi ditambah "Sesudah itu
-jalankan "Periksa data tertinggal" di halaman server itu."; pemeriksaan itu
-menutup peringatannya. Selagi terbuka, status server itu berbunyi "Server
-yang dikarantina ini melapor tidak terkunci penuh (sebagai master, bisa
-ditulis, atau tanpa kunci start); jangan biarkan aplikasi menulis ke sini".
-Laporan yang tidak terbaca tidak memicu apa pun dan tidak dianggap aman:
-statusnya "Master lama setelah promote; keadaan kuncinya sekarang belum
-diketahui (tidak ada laporan terbaru yang bisa dibaca)".
+kedua membuka peringatan Kritis "master lama belum terjamin terkunci saat
+MySQL menyala; jangan nyalakan MySQL-nya sebelum agent tersambung".
 
 Saat MySQL master lama menyala, putaran penjaga pertama memasang
 `read_only` dan `super_read_only` dengan `SET PERSIST` lalu menilai caranya
@@ -5570,10 +5543,8 @@ tanpa `sudo`. Kerjakan berurutan, dan jangan melompati langkah.
 
 Perhatian sebelum mulai: dalam keadaan ini tidak ada yang tahu pasti apakah
 MySQL memakai kunci start saat menyala. Panel sendiri memperingatkan
-"master lama belum terjamin terkunci saat MySQL menyala.
-Selama agent-nya tidak tersambung, jangan
-nyalakan MySQL-nya; bila MySQL-nya sedang menyala, pastikan
-tidak ada aplikasi yang menulis ke server itu", dan cara ini justru bekerja tanpa
+"master lama belum terjamin terkunci saat MySQL menyala; jangan nyalakan
+MySQL-nya sebelum agent tersambung", dan cara ini justru bekerja tanpa
 agent. Jadi MySQL server ini bisa menyala dalam keadaan bisa ditulis. Dua
 master yang sama-sama ditulis aplikasi membuat data keduanya berbeda dan
 sebagian hilang. Karena itu langkah 2 wajib, sebelum apa pun yang bisa
@@ -5977,10 +5948,8 @@ tanpa `sudo`. Kerjakan berurutan, dan jangan melompati langkah.
 
 Perhatian sebelum mulai: dalam keadaan ini tidak ada yang tahu pasti apakah
 MySQL memakai kunci start saat menyala. Panel sendiri memperingatkan
-"master lama belum terjamin terkunci saat MySQL menyala.
-Selama agent-nya tidak tersambung, jangan
-nyalakan MySQL-nya; bila MySQL-nya sedang menyala, pastikan
-tidak ada aplikasi yang menulis ke server itu", dan cara ini justru bekerja tanpa
+"master lama belum terjamin terkunci saat MySQL menyala; jangan nyalakan
+MySQL-nya sebelum agent tersambung", dan cara ini justru bekerja tanpa
 agent. Jadi MySQL server ini bisa menyala dalam keadaan bisa ditulis. Dua
 master yang sama-sama ditulis aplikasi membuat data keduanya berbeda dan
 sebagian hilang. Karena itu langkah 2 wajib, sebelum apa pun yang bisa

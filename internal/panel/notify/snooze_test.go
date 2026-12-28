@@ -42,10 +42,9 @@ func TestUnsnoozableKindsPinned(t *testing.T) {
 		monitor.KindMasterLockExpired, monitor.KindMasterQuarantined, monitor.KindMasterUnpinned,
 		monitor.KindMasterStartUnguarded, monitor.KindMasterStartLate, monitor.KindMasterStartBypassed,
 		monitor.KindMasterStartBlocked, monitor.KindMasterLockKept, monitor.KindMySQLRefused,
-		monitor.KindMasterReturned,
 	}
-	if len(unsnoozableKinds) != 14 {
-		t.Fatalf("unsnoozableKinds has %d members, want 14", len(unsnoozableKinds))
+	if len(unsnoozableKinds) != 13 {
+		t.Fatalf("unsnoozableKinds has %d members, want 13", len(unsnoozableKinds))
 	}
 	for _, k := range want {
 		if !unsnoozableKinds[k] {
@@ -65,7 +64,7 @@ func TestUnsnoozableKindsPinned(t *testing.T) {
 			inOrder = append(inOrder, k)
 		}
 	}
-	if !slices.Equal(got, inOrder) || len(got) != 14 {
+	if !slices.Equal(got, inOrder) || len(got) != 13 {
 		t.Fatalf("UnsnoozableKinds() = %v, want %v (AllKinds order)", got, inOrder)
 	}
 }

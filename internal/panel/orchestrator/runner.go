@@ -285,11 +285,8 @@ type Runner struct {
 	// guarded by retryMu. retryScan is how often the round looks
 	// (quarantineRetryScan); tests shorten it. Resume starts the round
 	// once (retryOnce).
-	retryMu sync.Mutex
-	retries map[int64]*quarantineDue
-	// again is the schedule of the re-sends to quarantined servers that
-	// report themselves unlocked (quarantine_again.go), under retryMu.
-	again     map[int64]*againState
+	retryMu   sync.Mutex
+	retries   map[int64]*quarantineDue
 	retryScan time.Duration
 	retryOnce sync.Once
 	// writableNoted: the promotions whose job log got P160 (an old master
@@ -353,7 +350,6 @@ func New(d Deps) *Runner {
 		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse, viewReuse: sentBoxReuse,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
-		again:     make(map[int64]*againState),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
 	}
 	// The Monitor words master_locked by whether the panel holds a
@@ -885,12 +881,6 @@ func (r *Runner) execute(lj *liveJob, act action) {
 		r.log.Error("job cannot run", "job", j.ID, "kind", j.Kind, "err", err)
 		r.failUnrunnable(j, steps, err)
 		return
-	}
-	// A rebuild waits out a quarantine being sent to its server again: one
-	// decided before this job was stored is not to land in the middle of it
-	// (quarantine_again.go).
-	if j.Kind == KindCreateReplica && jr.st.RebuildOldMaster {
-		r.lockTarget(j.ServerID)()
 	}
 	jr.run(j.CurrentStep, act.kind == actApprove)
 }
