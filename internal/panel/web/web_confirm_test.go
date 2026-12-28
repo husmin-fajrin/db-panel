@@ -920,9 +920,9 @@ func TestWindowTokenRefusedByHeavyAction(t *testing.T) {
 // the password, not to the user.
 func TestWindowIsPerSession(t *testing.T) {
 	e, _, clock := windowEnv(t)
-	b := e.cookie()
+	b := e.newCookie()
 	clock.Add(11 * time.Minute)
-	a := e.cookie()
+	a := e.newCookie()
 	wantNeedPassword(t, e.do("POST", "/confirm", confirmForm(web.ActStopReplica, "replica", 2, ""), b), "session B")
 	windowToken(t, e, web.ActStopReplica, "replica", 2, a)
 

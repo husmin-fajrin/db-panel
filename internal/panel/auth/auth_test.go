@@ -612,7 +612,8 @@ func TestDeviceCookieRejected(t *testing.T) {
 
 // TestSessionWindow: Create opens the password window; it closes exactly
 // window after the last proved password, using it never extends it, and
-// MarkVerified opens it again. An unknown token has no window.
+// Rotate (a password proved again) opens it again. An unknown token has no
+// window.
 func TestSessionWindow(t *testing.T) {
 	c := newClock()
 	s := NewSessions(time.Hour, c.now)
@@ -631,9 +632,9 @@ func TestSessionWindow(t *testing.T) {
 	if s.WindowOpen(tok, w) {
 		t.Fatal("window still open exactly 10 minutes after Create")
 	}
-	s.MarkVerified(tok)
+	tok, _ = s.Rotate(tok)
 	if !s.WindowOpen(tok, w) {
-		t.Fatal("window closed right after MarkVerified")
+		t.Fatal("window closed right after Rotate")
 	}
 	c.advance(w - time.Second)
 	if !s.WindowOpen(tok, w) {
@@ -649,25 +650,24 @@ func TestSessionWindow(t *testing.T) {
 	if s.WindowOpen("unknown", w) {
 		t.Fatal("window open for an unknown token")
 	}
-	s.MarkVerified("unknown") // no session: nothing to mark, no panic
-	if s.WindowOpen("unknown", w) {
-		t.Fatal("MarkVerified created a session")
+	if _, ok := s.Rotate("unknown"); ok || s.WindowOpen("unknown", w) {
+		t.Fatal("Rotate created a session")
 	}
-	s.MarkVerified(tok)
+	tok, _ = s.Rotate(tok)
 	s.Delete(tok)
 	if s.WindowOpen(tok, w) {
 		t.Fatal("window open after Delete")
 	}
 }
 
-// TestWindowClockSetBack: a clock set back after MarkVerified does not
+// TestWindowClockSetBack: a clock set back after Rotate does not
 // keep the window open (now-verified must not be negative).
 func TestWindowClockSetBack(t *testing.T) {
 	c := newClock()
 	s := NewSessions(2*time.Hour, c.now)
 	tok := s.Create("admin")
 	c.advance(time.Hour)
-	s.MarkVerified(tok)
+	tok, _ = s.Rotate(tok)
 	c.advance(-time.Hour)
 	if s.WindowOpen(tok, 10*time.Minute) {
 		t.Fatal("window open after the clock went back an hour")

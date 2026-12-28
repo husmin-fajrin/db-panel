@@ -66,6 +66,12 @@
     return es;
   }
 
+  // keLogin: fetch diarahkan ke /login karena sesi habis. Pengalihan lain
+  // (permintaan dikirim ulang dengan cookie sesi yang baru diganti) bukan.
+  function keLogin(r) {
+    return r.redirected && new URL(r.url).pathname === "/login";
+  }
+
   // fmtWaktu menulis waktu ISO sebagai "YYYY-MM-DD HH:MM:SS" waktu lokal,
   // sama dengan fmtTime di panel.
   function fmtWaktu(iso) {
@@ -572,7 +578,7 @@
         fetch("/confirm", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" }, body })
           .then((r) => {
             // Sesi habis: fetch mengikuti redirect ke /login.
-            if (r.redirected) {
+            if (keLogin(r)) {
               throw new Error("Sesi berakhir; muat ulang halaman lalu masuk lagi.");
             }
             return r.json().catch(() => ({})).then((j) => {
@@ -822,7 +828,7 @@
           const ini = ++nomor;
           fetch("/alerts/count", { credentials: "same-origin", headers: { Accept: "application/json" } })
             // Sesi habis: fetch mengikuti redirect ke /login.
-            .then((r) => (r.ok && !r.redirected ? r.json() : Promise.reject(new Error(String(r.status)))))
+            .then((r) => (r.ok && !keLogin(r) ? r.json() : Promise.reject(new Error(String(r.status)))))
             .then((d) => {
               if (ini !== nomor || typeof d.count !== "number") {
                 return;
@@ -858,7 +864,7 @@
           fetch(url, { credentials: "same-origin", headers: { Accept: "text/html" } })
             // Sesi habis: fetch mengikuti redirect ke /login; halaman login
             // tidak boleh masuk ke fragmen.
-            .then((r) => (r.ok && !r.redirected ? r.text() : Promise.reject(new Error(String(r.status)))))
+            .then((r) => (r.ok && !keLogin(r) ? r.text() : Promise.reject(new Error(String(r.status)))))
             .then((html) => {
               if (ini === nomor) {
                 el.innerHTML = html;
@@ -925,7 +931,7 @@
         fetch(url, { credentials: "same-origin", headers: { Accept: "text/html" } })
           // Sesi habis: fetch mengikuti redirect ke /login; halaman login
           // tidak boleh masuk ke kotak status.
-          .then((r) => (r.ok && !r.redirected ? r.text() : Promise.reject(new Error(String(r.status)))))
+          .then((r) => (r.ok && !keLogin(r) ? r.text() : Promise.reject(new Error(String(r.status)))))
           .then((html) => {
             if (terakhir.get(kunci) !== ini) {
               return;

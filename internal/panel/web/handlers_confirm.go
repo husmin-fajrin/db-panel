@@ -174,12 +174,21 @@ func confirmHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// sessionHash is the fingerprint a confirmation token is bound to: the
+// SHA-256 of the request's session ID, which stays when the session's token
+// is renewed.
+func sessionHash(r *http.Request) string {
+	return confirmHash(auth.SessionIDFrom(r.Context()))
+}
+
 // issueConfirm checks the session user's password and answers a one-time
 // token for the posted action and target: 200 {"token": ...}, 400 for an
 // unknown action or target, 401 for a wrong password, 429 when the
 // session's attempts are used up. The password and the token are never
-// audited or logged. A right password opens the session's password window
-// again (MarkVerified).
+// audited or logged. A right password renews the session's token, with a new
+// cookie, and opens its password window again (Sessions.Rotate); a request
+// that finds its token already renewed by another one is answered to be sent
+// again (auth.RetryReplaced).
 //
 // Without a password (spec 5.1, "Jendela kata sandi"): a light action or
 // a job action, while the session's window is open, gets a token marked
@@ -210,6 +219,11 @@ func (a *app) issueConfirm(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("password") == "" {
 		windowAction := slices.Contains(lightActions, action) || isJobAction(action)
 		if !windowAction || !a.Sessions.WindowOpen(sessionToken, passwordWindow) {
+			// Renewed since RequireLogin: the window is under the new token.
+			if windowAction && a.Sessions.Replaced(sessionToken) {
+				auth.RetryReplaced(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]any{"error": msgNeedPassword, "need_password": true})
@@ -250,7 +264,15 @@ func (a *app) issueConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	a.ConfirmLimiter.Reset(sk)
 	a.ConfirmLongLimiter.Reset(sk)
-	a.Sessions.MarkVerified(sessionToken)
+	renewed, ok := a.Sessions.Rotate(sessionToken)
+	if !ok {
+		// Renewed by another request while the password was checked, or
+		// ended: nothing is issued. Sent again, the browser's cookie says
+		// which.
+		auth.RetryReplaced(w, r)
+		return
+	}
+	auth.SetSessionCookie(w, renewed)
 	a.writeConfirmToken(w, r, username, action, kind, id, false, detail)
 }
 
@@ -264,7 +286,8 @@ func (a *app) writeConfirmToken(w http.ResponseWriter, r *http.Request, username
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	now := a.Now()
 	err := a.Store.AddConfirmation(store.Confirmation{TokenHash: confirmHash(token), Username: username,
-		Action: action, TargetKind: kind, TargetID: id, ExpiresAt: now.Add(confirmTTL), ViaWindow: viaWindow})
+		SessionHash: sessionHash(r),
+		Action:      action, TargetKind: kind, TargetID: id, ExpiresAt: now.Add(confirmTTL), ViaWindow: viaWindow})
 	if err != nil {
 		a.internalError(w, "add confirmation", err)
 		return
@@ -336,7 +359,7 @@ func (a *app) consumeConfirmOr(w http.ResponseWriter, r *http.Request, token, ac
 	allowWindow bool, refused func()) bool {
 	err := store.ErrConfirmInvalid
 	if token != "" {
-		err = a.Store.ConsumeConfirmation(confirmHash(token), auth.UsernameFrom(r.Context()), action, targetKind,
+		err = a.Store.ConsumeConfirmation(confirmHash(token), sessionHash(r), auth.UsernameFrom(r.Context()), action, targetKind,
 			targetID, a.Now(), allowWindow)
 	}
 	switch {

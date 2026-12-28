@@ -77,6 +77,9 @@ type env struct {
 	sessions *auth.Sessions
 	broker   *web.Broker
 	h        http.Handler
+	// browser is the session cookie of the test's browser (cookie).
+	browser *http.Cookie
+	jar     sync.Mutex // guards the cookies do reads and updates
 }
 
 // newEnv builds the router; mods adjust its Deps before it is built.
@@ -125,7 +128,19 @@ func newEnv(t *testing.T, mods ...func(*web.Deps)) *env {
 	return e
 }
 
+// cookie is the admin's browser: one session, whose cookie do keeps up to
+// date as a browser does (a confirmation token works only in the session
+// that got it, and a proved password renews that session's token). A new
+// session is started once it has ended.
 func (e *env) cookie() *http.Cookie {
+	if e.browser == nil || !e.sessions.Alive(e.browser.Value) {
+		e.browser = e.newCookie()
+	}
+	return e.browser
+}
+
+// newCookie is another admin session, as a second browser has.
+func (e *env) newCookie() *http.Cookie {
 	return &http.Cookie{Name: auth.SecureCookieName, Value: e.sessions.Create("admin")}
 }
 
@@ -142,10 +157,21 @@ func (e *env) do(method, path string, form url.Values, c *http.Cookie) *httptest
 		req.Header.Set("Origin", testOrigin)
 	}
 	if c != nil {
+		e.jar.Lock()
 		req.AddCookie(c)
+		e.jar.Unlock()
 	}
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
+	if c != nil && c.Name == auth.SecureCookieName {
+		for _, k := range rec.Result().Cookies() {
+			if k.Name == c.Name && k.Value != "" {
+				e.jar.Lock()
+				c.Value = k.Value
+				e.jar.Unlock()
+			}
+		}
+	}
 	return rec
 }
 

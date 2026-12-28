@@ -198,7 +198,7 @@ func TestConfirmBudgetPerSession(t *testing.T) {
 	}
 	l.clock.Add(30 * time.Second) // 4.5 minutes in: 10.5 left
 	wantConfirm(t, e, c, testPassword, http.StatusTooManyRequests, fmt.Sprintf(msgConfirmTooMany, 11))
-	c2 := e.cookie()
+	c2 := e.newCookie()
 	wantConfirm(t, e, c2, testPassword, http.StatusOK, "")
 	wantConfirm(t, e, c, testPassword, http.StatusTooManyRequests, fmt.Sprintf(msgConfirmTooMany, 11))
 	// The refusal kept no slot in the one-minute budget.
@@ -227,7 +227,7 @@ func TestConfirmWrongStillCountsForLogin(t *testing.T) {
 	}
 	// Still inside the 15 minutes: a new session confirms.
 	l.clock.Add(5 * time.Minute)
-	wantConfirm(t, e, e.cookie(), testPassword, http.StatusOK, "")
+	wantConfirm(t, e, e.newCookie(), testPassword, http.StatusOK, "")
 }
 
 func TestDeviceCookieSetOnLogin(t *testing.T) {

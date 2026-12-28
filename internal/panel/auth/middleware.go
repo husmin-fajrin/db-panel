@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // CookieName is the name of the session cookie the panel set while it
@@ -29,29 +30,51 @@ type ctxKey struct{}
 // tokenCtxKey holds the session token RequireLogin accepted.
 type tokenCtxKey struct{}
 
+// retryDelay holds back RetryReplaced, so that a browser whose new cookie is
+// still on its way does not use up its redirect limit before it arrives.
+const retryDelay = 200 * time.Millisecond
+
+// RetryReplaced answers a request whose session token was replaced a moment
+// ago (Sessions.Replaced): 307 to the same URL, so the browser sends the
+// same method and body again with the cookie it holds by then. Nothing is
+// done for the replaced token; a copy of it only ever gets this answer, and
+// the login page once it is no longer recognised.
+func RetryReplaced(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-time.After(retryDelay):
+	case <-r.Context().Done():
+	}
+	http.Redirect(w, r, r.URL.RequestURI(), http.StatusTemporaryRedirect)
+}
+
 // RequireLogin redirects requests without a valid session to
-// loginPath?next=<request URI> (303) and otherwise stores the username and
-// the session token in the request context.
+// loginPath?next=<request URI> (303) and otherwise stores the session and
+// its token in the request context. A token replaced a moment ago is
+// answered by RetryReplaced instead.
 func RequireLogin(s *Sessions, loginPath string) func(http.Handler) http.Handler {
-	return requireLogin(s, loginPath, s.Get)
+	return requireLogin(s, loginPath, s.Use)
 }
 
 // RequireLoginQuiet is RequireLogin for requests a page makes by itself
 // (status fragments, the alert count, the job log): a live session is
-// accepted but not extended (Sessions.Peek), so an open page cannot keep a
+// accepted but not extended (Sessions.Look), so an open page cannot keep a
 // session past its idle limit (WB-5, spec 5.8).
 func RequireLoginQuiet(s *Sessions, loginPath string) func(http.Handler) http.Handler {
-	return requireLogin(s, loginPath, s.Peek)
+	return requireLogin(s, loginPath, s.Look)
 }
 
-func requireLogin(s *Sessions, loginPath string, lookup func(string) (string, bool)) func(http.Handler) http.Handler {
+func requireLogin(s *Sessions, loginPath string, lookup func(string) (Session, bool)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tok, ok := SessionToken(r); ok {
-				if user, ok := lookup(tok); ok {
-					ctx := context.WithValue(r.Context(), ctxKey{}, user)
+				if sess, ok := lookup(tok); ok {
+					ctx := context.WithValue(r.Context(), ctxKey{}, sess)
 					ctx = context.WithValue(ctx, tokenCtxKey{}, tok)
 					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
+				if s.Replaced(tok) {
+					RetryReplaced(w, r)
 					return
 				}
 			}
@@ -62,8 +85,15 @@ func requireLogin(s *Sessions, loginPath string, lookup func(string) (string, bo
 
 // UsernameFrom returns the authenticated username, or "" when absent.
 func UsernameFrom(ctx context.Context) string {
-	u, _ := ctx.Value(ctxKey{}).(string)
-	return u
+	sess, _ := ctx.Value(ctxKey{}).(Session)
+	return sess.Username
+}
+
+// SessionIDFrom returns the ID of the authenticated session (Session.ID), or
+// "" when absent.
+func SessionIDFrom(ctx context.Context) string {
+	sess, _ := ctx.Value(ctxKey{}).(Session)
+	return sess.ID
 }
 
 // TokenFrom returns the session token RequireLogin accepted, or "" when

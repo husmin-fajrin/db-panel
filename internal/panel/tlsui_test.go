@@ -301,7 +301,8 @@ func selfSigned(t *testing.T, notAfter time.Time, names ...string) (certPEM, key
 }
 
 // settingsToken asks POST /confirm, as the session c with the initial
-// password, for a token for a certificate setting (target settings/0).
+// password, for a token for a certificate setting (target settings/0). c
+// takes the renewed session cookie, as a browser's would.
 func settingsToken(t *testing.T, o Options, base string, c *http.Cookie, action string) string {
 	t.Helper()
 	form := url.Values{"action": {action}, "target_kind": {"settings"}, "target_id": {"0"},
@@ -318,6 +319,11 @@ func settingsToken(t *testing.T, o Options, base string, c *http.Cookie, action 
 		t.Fatal(err)
 	}
 	body := readAll(t, resp)
+	for _, k := range resp.Cookies() {
+		if k.Name == c.Name && k.Value != "" {
+			c.Value = k.Value
+		}
+	}
 	var out struct {
 		Token string `json:"token"`
 	}

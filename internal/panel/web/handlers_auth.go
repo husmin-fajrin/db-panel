@@ -223,10 +223,14 @@ func (a *app) loginFailed(r *http.Request, username string, user store.User, ip 
 	a.Logger.Info("login failed", "username", journalUsername(who), "ip", ip)
 }
 
-// loginSucceeded starts the session and redirects to next.
+// loginSucceeded starts the session, ends the one the browser's cookie named
+// until now, and redirects to next.
 func (a *app) loginSucceeded(w http.ResponseWriter, r *http.Request, user store.User, next, ip string) {
 	// Secure always: the panel serves the UI over HTTPS only (plain HTTP
 	// is redirected before it reaches here).
+	if tok, ok := auth.SessionToken(r); ok {
+		a.Sessions.Delete(tok)
+	}
 	auth.SetSessionCookie(w, a.Sessions.Create(user.Username))
 	a.auditAs(r, user.Username, "login", auditSession, 0, nil, auditOK)
 	a.Logger.Info("login", "username", user.Username, "ip", ip)
@@ -242,6 +246,12 @@ func usernameKey(username string) string {
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	if tok, ok := auth.SessionToken(r); ok {
+		// Sent again with the renewed cookie, so that the session ends and
+		// not just the browser's cookie.
+		if a.Sessions.Replaced(tok) {
+			auth.RetryReplaced(w, r)
+			return
+		}
 		if username, ok := a.Sessions.Get(tok); ok {
 			a.auditAs(r, username, "logout", auditSession, 0, nil, auditOK)
 		}
