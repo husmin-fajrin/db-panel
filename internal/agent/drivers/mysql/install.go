@@ -706,7 +706,7 @@ func ResetAdmin(ctx context.Context, c *sql.Conn, creds CredentialStore) error {
 	// (auth_socket, mysql_no_login). caching_sha2_password is built in
 	// from 8.0 on.
 	for _, stmt := range []string{
-		"CREATE USER IF NOT EXISTS " + account + " IDENTIFIED BY " + literal,
+		"CREATE USER IF NOT EXISTS " + account + " IDENTIFIED WITH caching_sha2_password BY " + literal,
 		"ALTER USER " + account + " IDENTIFIED WITH caching_sha2_password BY " + literal + " REQUIRE NONE ACCOUNT UNLOCK",
 	} {
 		if _, err := c.ExecContext(ctx, stmt); err != nil {

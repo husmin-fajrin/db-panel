@@ -421,6 +421,7 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 		// Prepared before with the topology's password: it stays.
 		jr.logf("info", "Login pemeriksaan %s sudah ada di master; sandinya tidak diubah.", replUser)
 	}
+	jr.warnNativeCheckLogin(res, jr.job.ServerID)
 	if err := jr.r.d.Store.SetLoginConfirmed(topo.ID); err != nil {
 		return err
 	}

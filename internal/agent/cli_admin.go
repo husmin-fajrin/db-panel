@@ -53,7 +53,7 @@ const (
 	textGrantRunning    = "MySQL mungkin masih menjalankan pernyataan GRANT perintah ini, jadi hasilnya belum bisa dipastikan. Jangan jalankan perintah ini lagi sekarang. Lihat di server ini (hanya membaca): mysql -e 'SHOW PROCESSLIST'. Selama masih ada baris GRANT di sana, tunggu. Sesudah baris itu hilang, jalankan perintah ini lagi: sebelum mengubah apa pun, perintah ini menampilkan hak yang masih kurang, atau mengatakan tidak ada yang kurang."
 
 	textResetPlan = `Akun MySQL agent akan dibuat ulang: dbpanel_admin@localhost, dengan kata sandi acak baru dan semua hak. Pernyataan berikut dijalankan di MySQL server ini (tanpa masuk log biner), selagi kunci baca-saja dibuka sebentar:
-  CREATE USER IF NOT EXISTS 'dbpanel_admin'@'localhost' IDENTIFIED BY <kata sandi acak>
+  CREATE USER IF NOT EXISTS 'dbpanel_admin'@'localhost' IDENTIFIED WITH caching_sha2_password BY <kata sandi acak>
   ALTER USER 'dbpanel_admin'@'localhost' IDENTIFIED WITH caching_sha2_password BY <kata sandi acak> REQUIRE NONE ACCOUNT UNLOCK
   GRANT ALL PRIVILEGES ON *.* TO 'dbpanel_admin'@'localhost' WITH GRANT OPTION
 Sesudah itu perintah ini mencoba masuk ke MySQL dengan akun itu. Hanya bila berhasil, akun itu disimpan sebagai akun agent, menggantikan akun yang disimpan sekarang (akun itu tidak dihapus dari MySQL). Kata sandinya tidak ditampilkan.

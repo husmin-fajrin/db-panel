@@ -1099,6 +1099,21 @@ const (
 		"yang ada tidak bisa diperiksa; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server " +
 		"ini (salinannya membuat login itu lagi). Bila tetap sama, login itu berasal dari master: sebagai root MySQL " +
 		"di server master jalankan DROP USER 'dbpanel_cek'@'%%'; lalu Siapkan master di sana, lalu Buat replika dari awal"
+	// textCheckLoginNativeMaster is P832, a check login refused because the
+	// server has not got its plugin, on the master.
+	textCheckLoginNativeMaster = "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel " +
+		"tidak mengubah akun yang sudah ada; di master ini sebagai root MySQL jalankan DROP USER IF EXISTS " +
+		"'dbpanel_cek'@'%'; supaya login itu dibuat lagi dengan caching_sha2_password"
+	// textCheckLoginNativeReplica is P833, the same on a replica.
+	textCheckLoginNativeReplica = "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel " +
+		"tidak mengubah akun yang sudah ada; di master sebagai root MySQL jalankan DROP USER IF EXISTS " +
+		"'dbpanel_cek'@'%'; lalu Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)"
+	// textCheckLoginNativeWarn is P834, a job log line for a check login with
+	// that plugin which works today: the server's name.
+	textCheckLoginNativeWarn = "Login pemeriksaan dbpanel_cek di %s memakai plugin mysql_native_password, yang tidak ada " +
+		"di MySQL 9: sesudah MySQL dinaikkan ke 9 login itu tidak bisa dipakai, dan panel tidak mengubah akun yang sudah " +
+		"ada. Sebelum menaikkan, di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%%'; lalu " +
+		"langsung Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)."
 	// textCheckLoginNoTLS is P712.
 	textCheckLoginNoTLS = "MySQL di sana belum menawarkan TLS"
 )
@@ -1115,6 +1130,11 @@ func checkLoginCause(res proto.EnsureCheckAccountResult, replica bool) string {
 	switch {
 	case res.NoTLS:
 		return textCheckLoginNoTLS
+	case res.PluginMissing && !res.LoginOK:
+		if replica {
+			return textCheckLoginNativeReplica
+		}
+		return textCheckLoginNativeMaster
 	case capturedRowRe.MatchString(res.CapturedBy):
 		// In backticks: a step's message censors quoted literals, and the
 		// anonymous account's name is one.
@@ -1129,6 +1149,14 @@ func checkLoginCause(res proto.EnsureCheckAccountResult, replica bool) string {
 	return ""
 }
 
+// warnNativeCheckLogin logs P834 for a working check login whose plugin
+// MySQL 9 has not got.
+func (jr *jobRun) warnNativeCheckLogin(res proto.EnsureCheckAccountResult, serverID int64) {
+	if res.NativePlugin {
+		jr.logf("warn", textCheckLoginNativeWarn, jr.serverName(serverID))
+	}
+}
+
 // ensureCheckLogin makes sure, after any way of copying, that the target has
 // the check login and that the topology's password logs in to it, before the
 // channel is configured.
@@ -1140,6 +1168,7 @@ func (jr *jobRun) ensureCheckLogin(ctx context.Context) error {
 	var res proto.EnsureCheckAccountResult
 	err = jr.call(ctx, jr.target(), "mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: password}, &res)
 	if err == nil && res.LoginOK {
+		jr.warnNativeCheckLogin(res, jr.target())
 		return nil
 	}
 	if err == nil {

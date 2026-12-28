@@ -286,6 +286,11 @@ type EnsureCheckAccountResult struct {
 	CapturedBy string `json:"captured_by,omitempty"`
 	// NoTLS: the server offers no TLS yet, so the login was not tried.
 	NoTLS bool `json:"no_tls,omitempty"`
+	// NativePlugin: the login's row at '%' uses mysql_native_password, which
+	// MySQL 9 does not have. PluginMissing: this server refused the login
+	// because it has not got the plugin.
+	NativePlugin  bool `json:"native_plugin,omitempty"`
+	PluginMissing bool `json:"plugin_missing,omitempty"`
 }
 
 // DumpUserParams are the parameters of mysql.createDumpUser: the temporary

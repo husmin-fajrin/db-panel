@@ -889,9 +889,10 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/promote.go":                       {"textUnansweredAtLock"},
 	"../../agent/drivers/mysql/promote_unanswered.go":  {"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert"},
 	"../../agent/drivers/mysql/replication_account.go": {"textAccountNoChannel", "textAccountOtherSource"},
-	"../orchestrator/create_replica.go":                {"textCheckLoginNotReady", "textInstallAgentOld"},
-	"../../agent/drivers/mysql/copy_cleanup.go":        {"textDumpNeedsCheckPassword"},
-	"handlers_controls.go":                             {"msgDetachOldPage"},
+	"../orchestrator/create_replica.go": {"textCheckLoginNotReady", "textInstallAgentOld",
+		"textCheckLoginNativeMaster", "textCheckLoginNativeReplica", "textCheckLoginNativeWarn"},
+	"../../agent/drivers/mysql/copy_cleanup.go": {"textDumpNeedsCheckPassword"},
+	"handlers_controls.go":                      {"msgDetachOldPage"},
 }
 
 var placeholderRe = regexp.MustCompile(`%\[\d\][sdv]|%[sdv]`)

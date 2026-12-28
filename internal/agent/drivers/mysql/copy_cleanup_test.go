@@ -14,7 +14,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
 
-const createCheckLogin = `CREATE USER IF NOT EXISTS 'dbpanel_cek'@'%' IDENTIFIED BY `
+const createCheckLogin = `CREATE USER IF NOT EXISTS 'dbpanel_cek'@'%' IDENTIFIED WITH caching_sha2_password BY `
 
 // A server error that quotes the CREATE loses the password, quoted and bare.
 func TestCleanCopyAccountsMasksThePassword(t *testing.T) {

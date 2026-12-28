@@ -100,7 +100,8 @@ func serviceRows(ctx context.Context, conn *sql.Conn) ([]account, error) {
 }
 
 // makeCheckLogin makes the check login, checkUserName@'%', with password: one
-// CREATE USER that already requires TLS, and no grant. conn is a session on
+// CREATE USER that already requires TLS and names the plugin (the server's
+// default may be one MySQL 9 has not got), and no grant. conn is a session on
 // a server that takes the statement; admin, another session, ends one whose
 // client gave up (nil: its bound on the server only).
 func makeCheckLogin(ctx context.Context, conn *sql.Conn, admin *adminSession, password string) error {
@@ -112,7 +113,7 @@ func makeCheckLogin(ctx context.Context, conn *sql.Conn, admin *adminSession, pa
 	shown := accountNames(checkUserName, []string{"%"})
 	quoted := quotePassword(password, noBackslash)
 	if err := accountExec(context.WithoutCancel(ctx), conn, admin,
-		"CREATE USER IF NOT EXISTS "+name+" IDENTIFIED BY "+quoted+" REQUIRE SSL", shown); err != nil {
+		"CREATE USER IF NOT EXISTS "+name+" IDENTIFIED WITH caching_sha2_password BY "+quoted+" REQUIRE SSL", shown); err != nil {
 		// A server error may quote the statement: the password is taken
 		// out, and the error is not wrapped.
 		msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), quoted, "'***'"), password, "***")

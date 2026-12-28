@@ -496,6 +496,13 @@ func TestCheckLoginCauses(t *testing.T) {
 				"membuat login itu lagi). Bila tetap sama, login itu berasal dari master: sebagai root MySQL di server master " +
 				"jalankan DROP USER 'dbpanel_cek'@'%'; lalu Siapkan master di sana, lalu Buat replika dari awal"},
 		{"no TLS", proto.EnsureCheckAccountResult{NoTLS: true}, "MySQL di sana belum menawarkan TLS", ""},
+		{"plugin MySQL 9 has not got", proto.EnsureCheckAccountResult{NativePlugin: true, PluginMissing: true},
+			"login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel tidak mengubah akun yang " +
+				"sudah ada; di master ini sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; supaya login itu " +
+				"dibuat lagi dengan caching_sha2_password",
+			"login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel tidak mengubah akun yang " +
+				"sudah ada; di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu Siapkan ulang di " +
+				"halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)"},
 	} {
 		t.Run(c.name+"/master", func(t *testing.T) {
 			e := newEnv(t)
@@ -586,4 +593,39 @@ func TestPromoteUnusableCheckLoginNotListed(t *testing.T) {
 			t.Errorf("job log lacks %q:\n%s", c.line, log)
 		}
 	}
+}
+
+// A check login with mysql_native_password that works today is used as it
+// is: the job succeeds and its log says what to do before MySQL 9.
+func TestCheckLoginNativeWarns(t *testing.T) {
+	const want = " memakai plugin mysql_native_password, yang tidak ada di MySQL 9: sesudah MySQL dinaikkan ke 9 login " +
+		"itu tidak bisa dipakai, dan panel tidak mengubah akun yang sudah ada. Sebelum menaikkan, di master sebagai root " +
+		"MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu langsung Siapkan ulang di halaman server master " +
+		"(tombol Siapkan sebagai master, di Tindakan lanjutan)."
+	res := proto.EnsureCheckAccountResult{LoginOK: true, NativePlugin: true}
+	t.Run("master", func(t *testing.T) {
+		e := newEnv(t)
+		fa := e.connectedMaster("db-master")
+		scriptPrepare(fa)
+		fa.reply("mysql.ensureCheckAccount", res)
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+		wantContains(t, e.jobLog(id), "Login pemeriksaan dbpanel_cek di db-master"+want)
+	})
+	t.Run("replica", func(t *testing.T) {
+		e := newEnv(t)
+		m, _ := e.readyMaster("db-master")
+		r := e.replicaAgent("replica1", "clone")
+		r.reply("mysql.ensureCheckAccount", res)
+		id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+			MasterServerID: m.id, TargetServerID: r.id, ConfirmWipe: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+		wantContains(t, e.jobLog(id), "Login pemeriksaan dbpanel_cek di replica1"+want)
+	})
 }

@@ -485,7 +485,7 @@ func TestCheckAccountWithoutTLS(t *testing.T) {
 }
 
 // On a server whose default plugin is sha256_password the agent's own login
-// gets that plugin, and its stored hash is still checked.
+// still gets the named one, and a row of the other plugin is still checked.
 func TestCheckAccountCapturedOtherDefaultPlugin(t *testing.T) {
 	// --loose-: MySQL 9 removed the option and its variable, and would not
 	// start with it.
@@ -512,8 +512,15 @@ func TestCheckAccountCapturedOtherDefaultPlugin(t *testing.T) {
 			t.Errorf("%+v, want %+v", got, want)
 		}
 	}
-	if got := amStrings(t, db, "SELECT plugin FROM mysql.user WHERE User = 'dbpanel_cek'"); !slices.Equal(got, []string{"sha256_password"}) {
-		t.Errorf("plugin = %q", got)
+	if got := amStrings(t, db, "SELECT plugin FROM mysql.user WHERE User = 'dbpanel_cek'"); !slices.Equal(got, []string{"caching_sha2_password"}) {
+		t.Errorf("plugin = %q, want the named one whatever the default", got)
+	}
+	// An existing login of the other default is still checked against its
+	// stored hash.
+	execAll(t, db, "SET GLOBAL read_only = OFF", "ALTER USER 'dbpanel_cek'@'%' IDENTIFIED WITH sha256_password BY 'rahasia-satu'")
+	want := proto.EnsureCheckAccountResult{LoginOK: true, CapturedBy: "''@'localhost'"}
+	if got := ensureLogin(t, r, "rahasia-satu"); got != want {
+		t.Errorf("sha256_password row: %+v, want %+v", got, want)
 	}
 	if got := ensureLogin(t, r, "rahasia-dua"); got.LoginOK {
 		t.Errorf("another password: %+v", got)

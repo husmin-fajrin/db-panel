@@ -547,7 +547,7 @@ Contoh akun khusus (jalankan sebagai `root` di MySQL server itu, sesuaikan
 sandinya; hak di bawah adalah daftar yang diperiksa panel):
 
 ```sql
-CREATE USER 'panel_admin'@'localhost' IDENTIFIED BY '<sandi>';
+CREATE USER 'panel_admin'@'localhost' IDENTIFIED WITH caching_sha2_password BY '<sandi>';
 GRANT ALL ON *.* TO 'panel_admin'@'localhost' WITH GRANT OPTION;
 ```
 
@@ -5614,7 +5614,7 @@ seperti itu terbukti lengkap.
 
 ```text
 Akun MySQL agent akan dibuat ulang: dbpanel_admin@localhost, dengan kata sandi acak baru dan semua hak. Pernyataan berikut dijalankan di MySQL server ini (tanpa masuk log biner), selagi kunci baca-saja dibuka sebentar:
-  CREATE USER IF NOT EXISTS 'dbpanel_admin'@'localhost' IDENTIFIED BY <kata sandi acak>
+  CREATE USER IF NOT EXISTS 'dbpanel_admin'@'localhost' IDENTIFIED WITH caching_sha2_password BY <kata sandi acak>
   ALTER USER 'dbpanel_admin'@'localhost' IDENTIFIED WITH caching_sha2_password BY <kata sandi acak> REQUIRE NONE ACCOUNT UNLOCK
   GRANT ALL PRIVILEGES ON *.* TO 'dbpanel_admin'@'localhost' WITH GRANT OPTION
 Sesudah itu perintah ini mencoba masuk ke MySQL dengan akun itu. Hanya bila berhasil, akun itu disimpan sebagai akun agent, menggantikan akun yang disimpan sekarang (akun itu tidak dihapus dari MySQL). Kata sandinya tidak ditampilkan.
@@ -8651,6 +8651,12 @@ sudo dbpanel agent reset-admin
   server itu", "akun <akun> di sana menangkap login dari server itu sendiri,
   jadi sandinya tidak bisa diperiksa; jalankan sebagai root MySQL di server
   itu: DROP USER <akun>;", dan "MySQL di sana belum menawarkan TLS".
+- Sebab bila login itu sudah ada dengan plugin yang sudah dihapus (sesudah
+  MySQL dinaikkan ke 9 di tempat). Di master: "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel tidak mengubah akun yang sudah ada; di master ini sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; supaya login itu dibuat lagi dengan caching_sha2_password".
+  Di replika: "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel tidak mengubah akun yang sudah ada; di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)".
+- Bila login berplugin itu masih bisa dipakai (MySQL 8.0), pekerjaannya tetap
+  jalan dan log Siapkan master atau Buat replika menulis peringatan:
+  "Login pemeriksaan dbpanel_cek di <server> memakai plugin mysql_native_password, yang tidak ada di MySQL 9: sesudah MySQL dinaikkan ke 9 login itu tidak bisa dipakai, dan panel tidak mengubah akun yang sudah ada. Sebelum menaikkan, di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu langsung Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)."
 - Di replika, sebab akun yang menangkap login berbunyi: "akun <akun> di sana
   menangkap login dari server itu sendiri, dan login pemeriksaan yang ada
   tidak bisa diperiksa; jangan mengubah akun di replika, jalankan Buat replika
@@ -9493,6 +9499,7 @@ Untuk seri lain, agent lama tetap membuat server ditandai "versi belum diuji". B
 #### Batas yang diketahui untuk MySQL 9
 
 - Akun aplikasi yang memakai mysql_native_password tidak bisa masuk di MySQL 9, karena plugin itu sudah dihapus. Ubah akunnya ke caching_sha2_password sebelum pindah. Panel tidak memeriksa akun aplikasi Anda.
+- Hal yang sama berlaku untuk akun admin yang Anda berikan di Hubungkan MySQL, dan untuk dbpanel_cek yang dibuat panel versi lama di server yang bawaannya mysql_native_password. Untuk dbpanel_cek, log Siapkan master dan Buat replika menyebut perintah perbaikannya.
 - Master dan replika harus seseri. Campuran 8.0 dengan 9.7, atau 9.0 dengan 9.7, ditolak.
 - Peningkatan data MySQL 8.0 ke 9 di tempat (in-place) belum diuji.
 - Versi 9.7.4 diuji memakai build resmi MySQL dengan sebagian uji otomatis, bukan dengan paket yang dipasang di server.

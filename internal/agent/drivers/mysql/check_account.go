@@ -62,11 +62,18 @@ func (d *Driver) ensureCheckAccount(ctx context.Context, h Host, password string
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
-	res.LoginOK, res.NoTLS, err = checkLoginWorks(ctx, h.Layout(), password)
+	// The login is made with caching_sha2_password; an existing one may
+	// have the plugin MySQL 9 removed. It is reported, never altered.
+	var plugin string
+	if err := db.QueryRowContext(ctx, "SELECT plugin FROM mysql.user WHERE User = ? AND Host = '%'", checkUserName).Scan(&plugin); err != nil {
+		return proto.EnsureCheckAccountResult{}, fmt.Errorf("baca plugin akun %s: %w", checkUserName, err)
+	}
+	res.NativePlugin = plugin == nativePlugin
+	res.LoginOK, res.NoTLS, res.PluginMissing, err = checkLoginWorks(ctx, h.Layout(), password)
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
-	if !res.LoginOK && !res.NoTLS {
+	if !res.LoginOK && !res.NoTLS && !res.PluginMissing {
 		if err := judgeCapturedLogin(ctx, db, password, &res); err != nil {
 			return proto.EnsureCheckAccountResult{}, err
 		}
@@ -215,12 +222,19 @@ const (
 	errMustChange      = 1820
 )
 
+// errPluginNotLoaded answers a login of an account whose plugin the server
+// has not got: a mysql_native_password row on MySQL 9.
+const errPluginNotLoaded = 1524
+
+const nativePlugin = "mysql_native_password"
+
 // checkLoginWorks logs in to this server as the check login, over the
 // socket with TLS (the login requires it). A refusal is false; a server that
 // offers no TLS yet is noTLS (Buat replika makes the login before the
-// certificate step turns TLS on); anything else that keeps the question from
+// certificate step turns TLS on); a row whose plugin the server has not got
+// is pluginMissing; anything else that keeps the question from
 // being answered is an error.
-func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS bool, err error) {
+func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS, pluginMissing bool, err error) {
 	cfg := driverConfig(proto.ConnectParams{User: checkUserName, Password: password}, l.Socket)
 	// The listener is this machine's own socket; only the password is
 	// being proved.
@@ -228,16 +242,18 @@ func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS 
 	db, err := openConfig(ctx, cfg)
 	if err == nil {
 		db.Close()
-		return true, false, nil
+		return true, false, false, nil
 	}
 	if errors.Is(err, drv.ErrNoTLS) {
-		return false, true, nil
+		return false, true, false, nil
 	}
 	if me, is := errors.AsType[*drv.MySQLError](err); is {
 		switch me.Number {
 		case errAccessDenied, errAccessDeniedNoPassword, errAccountLocked, errPasswordExpired, errMustChange:
-			return false, false, nil
+			return false, false, false, nil
+		case errPluginNotLoaded:
+			return false, false, true, nil
 		}
 	}
-	return false, false, fmt.Errorf("login pemeriksaan %s tidak bisa dicoba: %w", checkUserName, err)
+	return false, false, false, fmt.Errorf("login pemeriksaan %s tidak bisa dicoba: %w", checkUserName, err)
 }

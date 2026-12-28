@@ -81,7 +81,7 @@ func (d *Driver) createCopyAccount(ctx context.Context, h Host, a account, grant
 	name := accountLiteral(a.User, a.Host, noBackslash)
 	shown := accountNames(a.User, []string{a.Host})
 	password := quotePassword(a.Password, noBackslash)
-	create := "CREATE USER IF NOT EXISTS " + name + " IDENTIFIED BY " + password + " REQUIRE SSL"
+	create := "CREATE USER IF NOT EXISTS " + name + " IDENTIFIED WITH caching_sha2_password BY " + password + " REQUIRE SSL"
 	if a.MaxConns > 0 {
 		create += fmt.Sprintf(" WITH MAX_USER_CONNECTIONS %d", a.MaxConns)
 	}
