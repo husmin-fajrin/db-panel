@@ -301,7 +301,8 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 		var out []tourEntry
 		for _, j := range ids {
 			// The log's poll asks for the lines after an id.
-			out = append(out, entry("GET /jobs/{id}", "/jobs/"+j), entry("GET /jobs/{id}/log", "/jobs/"+j+"/log?after=0"))
+			out = append(out, entry("GET /jobs/{id}", "/jobs/"+j), entry("GET /jobs/{id}/log", "/jobs/"+j+"/log?after=0"),
+				entry("GET /jobs/{id}/state", "/jobs/"+j+"/state"))
 		}
 		return out
 	}

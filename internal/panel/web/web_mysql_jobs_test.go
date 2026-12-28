@@ -1928,3 +1928,21 @@ func TestJobPageScriptRereadsStatus(t *testing.T) {
 		}
 	}
 }
+
+// GET /jobs/{id}/state answers nothing to a replaced token, and 404 to an id
+// that is malformed or names no job.
+func TestJobStateRefused(t *testing.T) {
+	e, _, _ := windowEnv(t)
+	c := e.cookie()
+	newTestJob(t, e.st, waitingJob, orchestrator.KindPrepareMaster, "Periksa master")
+	old := copyCookie(c)
+	if code, _ := e.postConfirm(web.ActResync, "replica", 2, testPassword, c); code != http.StatusOK {
+		t.Fatalf("confirm: %d", code)
+	}
+	wantRetry(t, e, "GET", "/jobs/"+waitingJob+"/state", nil, old)
+	for _, id := range []string{"xyz", strings.ToUpper(waitingJob), waitingJob + "a", strings.Repeat("0", 32)} {
+		rec := e.do("GET", "/jobs/"+id+"/state", nil, c)
+		wantCode(t, rec, http.StatusNotFound)
+		wantNoBody(t, rec, `"status"`)
+	}
+}

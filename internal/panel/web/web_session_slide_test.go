@@ -9,11 +9,11 @@ import (
 )
 
 // WB-5: what a page fetches by itself (status fragment, connections
-// fragment, alert count, job log) does not extend the session; a real
+// fragment, alert count, job log and state) does not extend the session; a real
 // navigation does. The store's idle limit is the fake clock's one hour.
 func TestBackgroundFetchesDoNotExtendTheSession(t *testing.T) {
 	for _, path := range []string{"/servers/1/status-fragment", "/servers/1/connections-fragment", "/alerts/count",
-		"/jobs/00000000000000000000000000000000/log"} {
+		"/jobs/00000000000000000000000000000000/log", "/jobs/00000000000000000000000000000000/state"} {
 		t.Run(path, func(t *testing.T) {
 			e, _, clock := windowEnv(t)
 			c := e.cookie()
