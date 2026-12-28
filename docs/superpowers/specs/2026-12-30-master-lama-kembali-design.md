@@ -69,3 +69,16 @@ keadaan pada butir 6. Ujung-ke-ujung dengan MySQL sungguhan pada kedua versi: pr
 dikembalikan ke keadaan sebelum promote (berkas agent, kunci start, pengaturan MySQL), lalu kedua
 jalur (otomatis dengan bukti; tombol) memasang karantina lagi; dan root membuka dengan
 `set-role master` + `unlock-master`: panel tidak menyentuhnya.
+
+## Catatan pelaksanaan
+
+Keputusan 3 (otomatis dengan bukti) **tidak dijalankan**: saklarnya dimatikan. Tiga putaran tinjauan
+masing-masing menemukan keadaan di mana bukti itu terpenuhi padahal server dipulihkan dengan
+sengaja (master baru mati, atau panel baru melihatnya sesudah master baru hidup lagi), sehingga
+panel akan mengunci server yang sedang dipakai. Panel tidak punya cara membedakan keduanya. Untuk
+master lama yang kembali, panel hanya memberi peringatan dan tombol.
+
+Yang tetap otomatis adalah karantina yang **belum pernah terkirim** (master lama mati saat promote
+darurat): dikirim begitu server tersambung, kecuali agent mencatat pembukaan oleh root sesudah
+master baru bisa ditulis. Pembandingnya adalah saat master baru pertama kali bisa ditulis, dicatat
+sekali. "Ulangi" pada promote yang belum tuntas mengikuti aturan yang sama.
