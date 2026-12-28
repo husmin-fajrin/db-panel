@@ -182,10 +182,7 @@ func parseArmedLine(line string) (ArmedEntry, bool) {
 // removes the file. The caller holds Pins.mu and the flock.
 func (p *Pins) writeArmedLocked(entries []ArmedEntry) error {
 	if len(entries) == 0 {
-		if err := removeFile(p.path(ArmedMarkerFile)); err != nil {
-			return err
-		}
-		return syncDirFn(p.dir)
+		return removeFile(p.path(ArmedMarkerFile))
 	}
 	lines := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -299,10 +296,7 @@ func (p *Pins) disarmLocked(nonces ...string) error {
 // clearArmedAllLocked removes the record whatever it holds (A6: the data was
 // replaced). The caller holds Pins.mu.
 func (p *Pins) clearArmedAllLocked() error {
-	if err := removeFile(p.path(ArmedMarkerFile)); err != nil {
-		return err
-	}
-	return syncDirFn(p.dir)
+	return removeFile(p.path(ArmedMarkerFile))
 }
 
 // refreshArmedAt rewrites armedAt of nonce to at (ruling R284 1.5: the agent's

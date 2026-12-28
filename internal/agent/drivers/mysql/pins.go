@@ -858,10 +858,28 @@ func (p *Pins) SourceDial() (host string, port int, dial string, ok bool, err er
 	return host, port, addr, true, nil
 }
 
-// removeFile removes path; none is not an error.
+// removeFile removes path and syncs its directory, so that a power loss
+// cannot bring the file back; none is not an error. The directory is synced
+// also then: an earlier removal may not have reached the disk.
 func removeFile(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("hapus %s: %w", path, err)
+	}
+	if err := syncDirPresent(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("hapus %s: %w: %w", path, errUnsynced, err)
+	}
+	return nil
+}
+
+// errUnsynced marks a rename or removal that is done but whose directory
+// could not be synced: a power loss may undo it.
+var errUnsynced = errors.New("direktorinya belum tersimpan ke disk")
+
+// syncDirPresent is syncDirFn; a directory that is not there holds nothing
+// to sync.
+func syncDirPresent(dir string) error {
+	if err := syncDirFn(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -1320,8 +1338,8 @@ func (p *Pins) forget() { p.loaded = false }
 // quarantine id first.
 func (p *Pins) removePins() error {
 	for _, name := range []string{QuarantineKeepMarkerFile, QuarantineIDFile, RoleFile, SourceFile, SourceAddrFile} {
-		if err := os.Remove(p.path(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("hapus %s: %w", p.path(name), err)
+		if err := removeFile(p.path(name)); err != nil {
+			return err
 		}
 	}
 	return nil

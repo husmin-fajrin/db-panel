@@ -390,20 +390,26 @@ func writeStartLock(ctx context.Context, h Host) error {
 		return err
 	}
 	defer unlock()
-	if err := writeStartLockFile(path); err != nil {
-		return fmt.Errorf("berkas kunci start: %w", err)
+	// A file in place but not yet durable still gets its line: together
+	// they hold a restart of MySQL, and the error is returned at the end.
+	ferr := writeStartLockFile(path)
+	if ferr != nil {
+		ferr = fmt.Errorf("berkas kunci start: %w", ferr)
+		if !errors.Is(ferr, errUnsynced) {
+			return ferr
+		}
 	}
 	content, _, err := readManagedContent(l)
 	if err != nil {
 		return err
 	}
 	if hasStartLockLine(content, path) {
-		return nil
+		return ferr
 	}
 	if _, err := writeValidConfigLocked(ctx, h, withStartLockLine(content, path)); err != nil {
-		return fmt.Errorf("baris init_file kunci start: %w", err)
+		return errors.Join(ferr, fmt.Errorf("baris init_file kunci start: %w", err))
 	}
-	return nil
+	return ferr
 }
 
 // writeStartLockFile makes path the start lock file: startLockContent,
@@ -423,15 +429,16 @@ func writeStartLockFile(path string) error {
 			return err
 		}
 	}
-	if err := writeFileAtomic(path, []byte(startLockContent), 0o644); err != nil {
-		return err
+	werr := writeFileAtomic(path, []byte(startLockContent), 0o644)
+	if werr != nil && !errors.Is(werr, errUnsynced) {
+		return werr
 	}
 	if root {
 		if err := os.Lchown(path, 0, 0); err != nil {
 			return err
 		}
 	}
-	return nil
+	return werr
 }
 
 // afterStartLockOpen runs in writeStartLockFile between opening the file
@@ -1384,7 +1391,7 @@ func (d *Driver) StartLock() *proto.StartLockState {
 // the quarantine.
 func (d *Driver) lockStart(ctx context.Context, h Host) proto.StartLockState {
 	werr := writeStartLock(ctx, h)
-	st := startLockStatus(ctx, h, d.startBypassed())
+	st := d.durableStartLockStatus(ctx, h)
 	if werr != nil {
 		d.warn("start lock not written", "err", werr)
 		if !st.Locked {
@@ -1396,6 +1403,44 @@ func (d *Driver) lockStart(ctx context.Context, h Host) proto.StartLockState {
 		d.warn("start lock does not hold", "reason", st.Reason)
 	}
 	return st
+}
+
+// textStartLockUnsynced is P757: the start lock is written but its directory
+// cannot be synced.
+const textStartLockUnsynced = "kunci start sudah ditulis, tetapi direktorinya tidak bisa disimpan ke disk (%v), " +
+	"jadi kunci itu bisa hilang bila listrik padam"
+
+// durableStartLockStatus is startLockStatus that reports a lock as holding
+// only once the directories of the lock file and of the managed config are
+// synced (R-112): the page cache shows both before the disk does. Every
+// call syncs again, so the state turns locked as soon as the disk does.
+func (d *Driver) durableStartLockStatus(ctx context.Context, h Host) proto.StartLockState {
+	st := startLockStatus(ctx, h, d.startBypassed())
+	if !st.Locked {
+		return st
+	}
+	if err := syncStartLockDirs(h.Layout()); err != nil {
+		st.Locked, st.Reason = false, fmt.Sprintf(textStartLockUnsynced, err)
+		return boundStartLock(st)
+	}
+	return st
+}
+
+// syncStartLockDirs syncs the directory of the start lock file and that of
+// the managed config.
+func syncStartLockDirs(l Layout) error {
+	path, err := StartLockPath(l)
+	if err != nil {
+		return err
+	}
+	config, _, err := managedConfigPath(l)
+	if err != nil {
+		return err
+	}
+	if err := syncDirPresent(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return syncDirPresent(filepath.Dir(config))
 }
 
 // withStartLock is res carrying st.

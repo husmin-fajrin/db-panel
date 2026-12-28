@@ -3,9 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
@@ -93,16 +91,7 @@ func (p *Pins) readReplicaStartOff() (replicaStartOff, bool, error) {
 
 // removeReplicaStartOff removes the file; none is not an error.
 func (p *Pins) removeReplicaStartOff() error {
-	if err := os.Remove(p.path(ReplicaStartOffFile)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("hapus %s: %w", p.path(ReplicaStartOffFile), err)
-	}
-	if err := syncDir(p.dir); err != nil {
-		return fmt.Errorf("hapus %s: %w", p.path(ReplicaStartOffFile), err)
-	}
-	return nil
+	return removeFile(p.path(ReplicaStartOffFile))
 }
 
 // replicaStartOffWanted: a promote record or a hold record is on file,

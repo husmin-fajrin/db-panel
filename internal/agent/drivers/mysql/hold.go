@@ -3,9 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"os"
 	"time"
 )
 
@@ -168,16 +166,7 @@ func (p *Pins) ClearHold() error {
 
 // clearHold is ClearHold; the caller holds recMu.
 func (p *Pins) clearHold() error {
-	if err := os.Remove(p.path(HoldFile)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("hapus %s: %w", p.path(HoldFile), err)
-	}
-	if err := syncDir(p.dir); err != nil {
-		return fmt.Errorf("hapus %s: %w", p.path(HoldFile), err)
-	}
-	return nil
+	return removeFile(p.path(HoldFile))
 }
 
 // ClearHoldAndPromoting removes the hold record, then the promote record:

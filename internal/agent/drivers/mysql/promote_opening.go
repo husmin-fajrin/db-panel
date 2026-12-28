@@ -149,7 +149,9 @@ func (d *Driver) finishOpeningSteps(ctx context.Context, db *sql.DB, l PromoteLo
 		}
 	}
 	rerr := d.pins.removeLockFile()
-	removed = rerr == nil
+	// A file that is gone but not yet durably (errUnsynced) no longer holds
+	// the lease; the error is still reported.
+	removed = rerr == nil || errors.Is(rerr, errUnsynced)
 	if removed {
 		openCrashHook("after5")
 	}

@@ -375,14 +375,7 @@ func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
 // removeFormerReplicaLocked removes the record (and syncs the directory);
 // none is not an error. The caller holds mu.
 func (p *Pins) removeFormerReplicaLocked() error {
-	path := p.path(FormerReplicaFile)
-	if err := removeFile(path); err != nil {
-		return err
-	}
-	if err := syncDir(p.dir); err != nil {
-		return fmt.Errorf("hapus %s: %w", path, err)
-	}
-	return nil
+	return removeFile(p.path(FormerReplicaFile))
 }
 
 // EvidenceKind says which evidence of a former replica was found (spec

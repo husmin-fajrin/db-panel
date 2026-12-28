@@ -271,10 +271,7 @@ func (p *Pins) removeLeftoverNote() error {
 }
 
 func (p *Pins) removeLeftoverNoteLocked() error {
-	if err := removeFile(p.path(LeftoverNoteFile)); err != nil {
-		return err
-	}
-	return syncDirFn(p.dir)
+	return removeFile(p.path(LeftoverNoteFile))
 }
 
 // refuseUnderNote is the refusal of a path that can make this server

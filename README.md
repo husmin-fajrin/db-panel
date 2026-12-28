@@ -4458,6 +4458,8 @@ sampai start berikutnya yang tidak terlihat melewati kunci, jadi satu sebab
 membuka dua peringatan: "kunci start tidak dipakai MySQL" dan "belum
 terjamin terkunci". Keduanya tertutup oleh start seperti itu.
 Alasan untuk start yang melewati kunci berbunyi: "Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak menemukan sebabnya. Minta administrator MySQL memeriksa unit <nama> dan drop-in-nya; alasan ini berakhir sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan". Unit atau skrip disebut hanya bila namanya salah satu nama tetap yang dikenal agent (skrip init: "skrip <nama>"); selain itu kalimatnya menyebut "perintah yang menjalankan mysqld". Alasan lain yang berasal dari `my.cnf` di direktori dasar MySQL (dibaca mysqld_safe, misalnya saat boot) berakhir dengan: "; pemeriksaan ini ikut membaca '<jalur>', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"; bila jalurnya tidak muat, <jalur> diganti "my.cnf di direktori dasar MySQL".
+Kunci juga baru dianggap terjamin sesudah direktori berkas kunci dan direktori
+konfigurasi MySQL tersimpan ke disk. Bila itu gagal, alasannya berbunyi: "kunci start sudah ditulis, tetapi direktorinya tidak bisa disimpan ke disk (<sebab>), jadi kunci itu bisa hilang bila listrik padam". Agent mencoba lagi semenit sekali; periksa disk server itu.
 Perubahan keadaan kunci start dilaporkan ke panel saat itu juga, dan laporan
 pertama setelah agent menyala sudah memeriksa kunci itu. Direktori yang
 namanya memuat `#`, tanda kutip, garis miring terbalik atau karakter kendali

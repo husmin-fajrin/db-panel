@@ -91,6 +91,15 @@ func releaseStartLock(ctx context.Context, h Host) (found bool, err error) {
 	if again := agentStartLockPaths(content); len(again) > 0 {
 		return found, fmt.Errorf("baris init_file kunci start ditulis lagi (%s); berkas kunci tidak dihapus", strings.Join(again, ", "))
 	}
+	// The config without the line must be on disk before a file goes: a
+	// power loss must never bring back a line whose file is gone.
+	config, _, err := managedConfigPath(l)
+	if err != nil {
+		return found, err
+	}
+	if err := syncDirPresent(filepath.Dir(config)); err != nil {
+		return found, fmt.Errorf("baris init_file kunci start: %w: %w", errUnsynced, err)
+	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			continue
@@ -100,6 +109,11 @@ func releaseStartLock(ctx context.Context, h Host) (found bool, err error) {
 			found = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return found, &StartLockFileError{Path: p, Err: err}
+		}
+		// Also for a file already gone: an earlier removal may not have
+		// reached the disk.
+		if err := syncDirPresent(filepath.Dir(p)); err != nil {
+			return found, &StartLockFileError{Path: p, Err: fmt.Errorf("%w: %w", errUnsynced, err)}
 		}
 	}
 	return found, nil
@@ -322,7 +336,7 @@ func (d *Driver) checkStartLock(ctx context.Context, h Host, now time.Time, forc
 	if !force && d.StartLock() != nil && now.Sub(d.startLockCheckedAt) < startLockRetry && !now.Before(d.startLockCheckedAt) {
 		return
 	}
-	d.setStartLockState(startLockStatus(ctx, h, d.startBypassed()))
+	d.setStartLockState(d.durableStartLockStatus(ctx, h))
 	d.startLockCheckedAt = now
 }
 

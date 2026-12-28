@@ -628,16 +628,7 @@ func (p *Pins) ClearPromoting() error {
 
 // clearPromoting is ClearPromoting; the caller holds recMu.
 func (p *Pins) clearPromoting() error {
-	if err := os.Remove(p.path(PromotingFile)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("hapus %s: %w", p.path(PromotingFile), err)
-	}
-	if err := syncDir(p.dir); err != nil {
-		return fmt.Errorf("hapus %s: %w", p.path(PromotingFile), err)
-	}
-	return nil
+	return removeFile(p.path(PromotingFile))
 }
 
 // flockLock takes LockFlockFile for one write of the promote lock file;
@@ -882,6 +873,10 @@ func (p *Pins) ForgetLockHost(host string) (removed int, err error) {
 // an error. When the flock cannot be had the lock stays.
 func (p *Pins) ClearLock() error {
 	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
+		// An earlier removal may not have reached the disk.
+		if err := syncDirPresent(p.dir); err != nil {
+			return fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), errUnsynced, err)
+		}
 		return nil
 	}
 	unlock, err := p.flockLock()
@@ -898,10 +893,7 @@ func (p *Pins) removeLockFile() error {
 	if err := lockRemoveHook(); err != nil {
 		return err
 	}
-	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
-	}
-	return nil
+	return removeFile(p.path(LockFile))
 }
 
 // ClearCandidateLock removes the promote lock when it holds a candidate
@@ -941,10 +933,15 @@ func (p *Pins) clearCandidateLockFlocked(after func(removedNonce string) error) 
 	nonce := ""
 	l, ok, rerr := p.ReadLock()
 	if rerr == nil && ok && l.Candidate != CLILockCandidate {
-		if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
+		if err := removeFile(p.path(LockFile)); err != nil {
+			return false, err
 		}
 		cleared, nonce = true, l.Nonce
+	} else if rerr == nil && !ok {
+		// An earlier removal may not have reached the disk.
+		if err := syncDirPresent(p.dir); err != nil {
+			return false, fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), errUnsynced, err)
+		}
 	}
 	if after != nil {
 		if err := after(nonce); err != nil {

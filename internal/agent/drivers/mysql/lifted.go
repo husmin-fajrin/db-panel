@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1107,7 +1108,14 @@ func (g *liftGate) setPutBackPending(kind liftKind, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	return g.writeLockFile(data)
+	if err := g.writeLockFile(data); err != nil {
+		return err
+	}
+	// The record is only as durable as the lock file's own name.
+	if err := syncDirFn(filepath.Dir(g.path)); err != nil {
+		return fmt.Errorf("%s: %w: %w", g.path, errUnsynced, err)
+	}
+	return nil
 }
 
 // clearPutBackPending empties the lift lock file. The caller holds the lock.

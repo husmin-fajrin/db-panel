@@ -633,7 +633,9 @@ func writeValidConfigLocked(ctx context.Context, h Host, content string) (string
 		}
 	}
 	written, err := h.WriteConfig(content)
-	if err != nil {
+	// A content that is in place but not yet durable is validated like any
+	// other before the error is returned.
+	if err != nil && (written == "" || !errors.Is(err, errUnsynced)) {
 		return "", err
 	}
 	if verr := h.ValidateConfig(ctx); verr != nil {
@@ -641,14 +643,14 @@ func writeValidConfigLocked(ctx context.Context, h Host, content string) (string
 		if readErr == nil {
 			rerr = writeFileAtomic(written, old, mode)
 		} else {
-			rerr = os.Remove(written)
+			rerr = removeFile(written)
 		}
 		if rerr != nil {
 			return "", fmt.Errorf("%w; mengembalikan %s juga gagal: %v", verr, written, rerr)
 		}
 		return "", verr
 	}
-	return written, nil
+	return written, err
 }
 
 // raiseGTIDMode steps gtid_mode from current up to ON, one value at a time.
