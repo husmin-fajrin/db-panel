@@ -4512,11 +4512,38 @@ atau `/run/user` yang tidak bisa didaftar agent, atau kosong, membuat kunci
 "belum terjamin" juga: `ProtectHome` di unit systemd agent menyembunyikan
 direktori itu, jadi `~/.my.cnf` di sana tidak bisa diperiksa. Akun layanan
 yang tidak ditemukan, akun tanpa direktori home, atau `~/.my.cnf` yang
-menyebut user lain juga membuat kunci "belum terjamin". Yang tetap tidak
-terlihat oleh agent sebelum MySQL menyala: opsi yang diberikan unit systemd,
-drop-in-nya atau skrip init sendiri kepada mysqld (--init-file,
---defaults-file, MYSQL_HOME di lingkungan unit), User= yang berbeda dari
-opsi user, dan MySQL yang dinyalakan dengan tangan di luar layanannya. Bila
+menyebut user lain juga membuat kunci "belum terjamin".
+
+Untuk MySQL yang dijalankan systemd, agent juga memeriksa unit yang sudah
+dimuat (termasuk drop-in-nya) dengan `systemctl show` dan `systemctl
+show-environment`. Kunci tetap terjamin pada unit bawaan paket MySQL. Kunci
+menjadi "belum terjamin" bila unit itu menjalankan program selain mysqld
+atau tidak punya tepat satu ExecStart; `User=`-nya berbeda dari opsi user;
+mysqld diberi --init-file, --defaults-file yang tidak memuat kunci,
+--defaults-extra-file, --no-defaults, --defaults-group-suffix atau --user
+lain (juga lewat variabel seperti `$MYSQLD_OPTS`); lingkungannya menyetel
+MYSQL_HOME, MYSQL_GROUP_SUFFIX atau HOME lain; atau unit memakai
+RootDirectory/RootImage. Alasannya berbunyi: "layanan <unit> <temuan>, jadi
+belum pasti MySQL membaca kunci start saat menyala. <jalan keluar>".
+<temuan> salah satu dari: "memakai User=<user>, bukan <akun>", "memberi
+mysqld opsi <opsi>", "menjalankan <program>, bukan mysqld <jalur>", "tidak
+punya tepat satu ExecStart", "menyetel <variabel> di lingkungannya",
+"memakai <setelan>=<nilai>". <jalan keluar> salah satu dari: "Kembalikan unit
+atau drop-in itu (lihat `systemctl cat <unit>`), lalu jalankan `sudo
+systemctl daemon-reload`", "Jalankan `sudo systemctl unset-environment
+<variabel>`", atau "Hapus setelan <variabel> dari <berkas>". Bila berkas unit
+sudah diubah tetapi belum dimuat: "unit <unit> sudah berubah di disk tetapi
+belum dimuat systemd, jadi belum pasti MySQL membaca kunci start saat
+menyala. Jalankan `sudo systemctl daemon-reload`". Bila unit, variabelnya
+atau EnvironmentFile-nya tidak bisa dibaca: "cara systemd menyalakan <unit>
+tidak bisa diperiksa (<sebab>), jadi belum pasti MySQL membaca kunci start
+saat menyala; minta administrator server memeriksa `systemctl show <unit>`".
+Agent memeriksa lagi semenit sekali.
+
+Yang tetap tidak terlihat oleh agent sebelum MySQL menyala: opsi yang
+diberikan skrip init atau mysqld_safe sendiri kepada mysqld, mount unit yang
+menutupi berkas konfigurasi (BindPaths dan sejenisnya), dan MySQL yang
+dinyalakan dengan tangan di luar layanannya. Bila
 start seperti itu melewati kunci, penjaga mengunci lagi dalam sekitar 5
 detik selagi agent berjalan dan melaporkannya; selagi agent tidak berjalan
 tidak ada jaring. Sejak itu baris Kunci start berkata "belum terjamin"

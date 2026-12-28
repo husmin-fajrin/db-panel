@@ -363,6 +363,11 @@ type baseDirFakeHost struct {
 	extraAccount string
 	envs         [][]string
 	creds        []*syscall.Credential
+	// unit answers systemctl show ("" for the stock unit of the layout's
+	// mysqld, User=nobody) and unitEnv systemctl show-environment;
+	// unitFail and unitEnvFail make each fail.
+	unit, unitEnv         string
+	unitFail, unitEnvFail bool
 }
 
 func (h *baseDirFakeHost) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, name string, args ...string) error {
@@ -373,7 +378,10 @@ func (h *baseDirFakeHost) ExecEnv(ctx context.Context, env []string, stdin io.Re
 	return h.ExecEnvAs(ctx, nil, env, stdin, stdout, name, args...)
 }
 
-func (h *baseDirFakeHost) ExecEnvAs(_ context.Context, cred *syscall.Credential, env []string, _ io.Reader, stdout io.Writer, _ string, _ ...string) error {
+func (h *baseDirFakeHost) ExecEnvAs(_ context.Context, cred *syscall.Credential, env []string, _ io.Reader, stdout io.Writer, name string, args ...string) error {
+	if name == "systemctl" {
+		return h.systemctl(stdout, args)
+	}
 	h.mu.Lock()
 	h.envs = append(h.envs, slices.Clone(env))
 	h.creds = append(h.creds, cred)
@@ -385,6 +393,10 @@ func (h *baseDirFakeHost) ExecEnvAs(_ context.Context, cred *syscall.Credential,
 			out = h.extraAccount
 		}
 	}
+	// The unit's other defaults file holds no lock.
+	if len(args) > 0 && strings.HasSuffix(args[0], "/other.cnf") {
+		out = "--user=mysql"
+	}
 	fail := extra && h.extraFail || !extra && h.todayFail
 	h.mu.Unlock()
 	if fail {
@@ -392,6 +404,32 @@ func (h *baseDirFakeHost) ExecEnvAs(_ context.Context, cred *syscall.Credential,
 	}
 	_, err := io.WriteString(stdout, "/usr/sbin/mysqld would have been started with the following arguments:\n"+out+" \n")
 	return err
+}
+
+// systemctl answers the start lock check's two systemctl questions.
+func (h *baseDirFakeHost) systemctl(stdout io.Writer, args []string) error {
+	h.mu.Lock()
+	out, fail := h.unit, h.unitFail
+	if len(args) > 0 && args[0] == "show-environment" {
+		out, fail = h.unitEnv, h.unitEnvFail
+	} else if out == "" {
+		out = unitShow("nobody", h.Layout().MysqldPath, h.Layout().MysqldPath)
+	}
+	h.mu.Unlock()
+	if fail {
+		return errors.New("Failed to connect to bus")
+	}
+	_, err := io.WriteString(stdout, out)
+	return err
+}
+
+// unitShow is what systemctl show prints for a loaded unit of the stock
+// layout (User=, one ExecStart of argv, MYSQLD_PARENT_PID), with extra
+// property lines.
+func unitShow(user, path, argv string, extra ...string) string {
+	return "LoadState=loaded\nNeedDaemonReload=no\nUser=" + user + "\nRootDirectory=\nRootImage=\n" +
+		"ExecStart={ path=" + path + " ; argv[]=" + argv + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n" +
+		"Environment=MYSQLD_PARENT_PID=1\n" + strings.Join(extra, "\n") + "\n"
 }
 
 func (h *baseDirFakeHost) isExtra(env []string) bool {

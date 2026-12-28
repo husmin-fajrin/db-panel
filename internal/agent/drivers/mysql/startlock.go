@@ -953,7 +953,8 @@ func readableBy(path, name string) (bool, error) {
 // with no prefix and no maximum- prefix on any of them, readable by
 // mysqld's user (judgeInitFiles; every --print-defaults run of
 // readEffectiveOptions must agree) and, under AppArmor or SELinux, in a
-// place its profile allows. A locked state is then judged once more
+// place its profile allows; for a systemd service, the loaded unit must
+// start mysqld in a way that reads it (checkServiceUnit). A locked state is then judged once more
 // against <basedir>/my.cnf for the initscript kind (judgeBaseDir), which
 // can only make it not locked. A state still locked then is not locked
 // while bypassed (Driver.startBypassed: the last start the agent saw did
@@ -1280,6 +1281,12 @@ func checkStartLock(ctx context.Context, h Host) proto.StartLockState {
 	if !macAllows(mac, path) {
 		st.Reason = fmt.Sprintf("berkas kunci %s mungkin ditolak profil AppArmor/SELinux mysqld", path)
 		return st
+	}
+	if l.ServiceKind == ServiceSystemd {
+		if reason := checkServiceUnit(ctx, h, path, runs[0].User); reason != "" {
+			st.Reason = reason
+			return st
+		}
 	}
 	st.Locked = true
 	return st
