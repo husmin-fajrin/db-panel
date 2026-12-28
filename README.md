@@ -4276,6 +4276,7 @@ Baris yang diperiksa:
 | Port MySQL master | tidak pernah merah; kuning bila port MySQL master bisa dijangkau dari host panel | promote, Bangun ulang |
 | Log audit | tidak pernah merah; kuning sampai ditandai di Pengaturan | promote, Bangun ulang |
 | Cadangan panel.key | tidak pernah merah; kuning sampai ditandai di Pengaturan | promote, Bangun ulang |
+| Daftar port replika | daftar port replika di master penuh (baris hanya tampil saat itu) | promote terencana |
 
 "Promote" di tabel berarti promote terencana dan darurat. **Siapkan
 sebagai master** dan **Lepas database** dengan hapus data hanya memeriksa
@@ -6552,7 +6553,7 @@ baris bertanda "Belum terpenuhi" (merah; tombolnya mati, kecuali baris
 **Cadangan (backup)** untuk folder di bawah direktori sistem) atau "Perlu
 perhatian" (kuning).
 
-1. Cari sub-bagian di bawah yang judulnya sama dengan nama baris itu: [Versi agent](#versi-agent), [Pin master](#pin-master), [Jam (clock)](#jam-clock), [Pemeriksaan sertifikat TLS](#pemeriksaan-sertifikat-tls), [Ruang disk](#ruang-disk), [Akun panel](#akun-panel), [performance_schema](#performance_schema), [Cadangan (backup)](#cadangan-backup), [Persetujuan di server](#persetujuan-di-server), [Port MySQL master](#port-mysql-master), [Log audit](#log-audit), [Cadangan panel.key](#cadangan-panelkey), [Bekas replika](#bekas-replika).
+1. Cari sub-bagian di bawah yang judulnya sama dengan nama baris itu: [Versi agent](#versi-agent), [Pin master](#pin-master), [Jam (clock)](#jam-clock), [Pemeriksaan sertifikat TLS](#pemeriksaan-sertifikat-tls), [Ruang disk](#ruang-disk), [Akun panel](#akun-panel), [performance_schema](#performance_schema), [Cadangan (backup)](#cadangan-backup), [Persetujuan di server](#persetujuan-di-server), [Port MySQL master](#port-mysql-master), [Log audit](#log-audit), [Cadangan panel.key](#cadangan-panelkey), [Daftar port replika](#daftar-port-replika), [Bekas replika](#bekas-replika).
 2. Kerjakan perbaikannya.
 3. Muat ulang layar tindakan. Baris itu harus bertanda "Terpenuhi".
 
@@ -9159,6 +9160,20 @@ tandai di Pengaturan."
 Cadangkan `panel.key`, `panel.db` dan CA MySQL panel (`mysql-ca.crt`,
 `mysql-ca.key`) bersama-sama: cadangan yang hanya berisi salah satunya tidak
 cukup untuk memulihkan panel.
+
+#### Daftar port replika
+
+Berlaku untuk promote terencana. Baris ini hanya tampil, merah, selama agent
+master melaporkan daftar port replikanya penuh (paling banyak 8 port; port
+dipilih replika lewat `report_port`). Halaman server master menampilkan
+peringatan yang sama. Agent versi lama tidak melaporkannya, jadi di sana baris
+ini tidak tampil.
+
+Tertulis (merah): "Daftar port replika di master <server> penuh sejak <waktu> (<jumlah> port), jadi agent menolak mengunci master ini untuk promote terencana."
+
+Perbaikan: "Di server master jalankan sudo dbpanel agent forget-replica-port semua (tanda penuh dihapus, dan hanya port yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. Bila daftarnya penuh lagi, hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port <port>, atau lepas replika yang memakainya (Lepas replika di panel)."
+
+Di halaman server: "Daftar port replika di server ini penuh sejak <waktu> (<jumlah> port), jadi agent menolak mengunci server ini untuk promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang."
 
 #### Bekas replika
 

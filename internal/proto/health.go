@@ -116,6 +116,14 @@ type HealthSnapshot struct {
 	// an agent before these fields.
 	PromoteLockClaimed    bool   `json:"promote_lock_claimed,omitempty"`
 	PromoteLockClaimedWhy string `json:"promote_lock_claimed_why,omitempty"`
+
+	// ReplicaPorts is how many replica ports the agent has recorded, and
+	// ReplicaPortsFullSince (unix seconds) when that list was marked full:
+	// while set, mysql.lockForPromote refuses. 0 = not full, or the list
+	// could not be read, and from an agent before these fields, so 0 never
+	// says "not full". Scalars, so that the snapshot stays comparable with ==.
+	ReplicaPorts          int   `json:"replica_ports,omitempty"`
+	ReplicaPortsFullSince int64 `json:"replica_ports_full_since,omitempty"`
 }
 
 // The values of HealthSnapshot.QuarantineRecords, and of RootRelease when

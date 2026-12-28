@@ -138,3 +138,31 @@ func TestRecordSeenRewritesForgottenPorts(t *testing.T) {
 		t.Errorf("after the next round: %v, %v; want port 3306 again", left, err)
 	}
 }
+
+// TestSnapshotReplicaPorts (R-118): the health report carries the number of
+// recorded replica ports and since when the list is full, MySQL or not.
+func TestSnapshotReplicaPorts(t *testing.T) {
+	dir := t.TempDir()
+	d := &mysql.Driver{SeenPath: filepath.Join(dir, "replicas-seen")}
+	path := filepath.Join(dir, "replica-ports-seen")
+	if s := d.Snapshot(context.Background()); s.ReplicaPorts != 0 || s.ReplicaPortsFullSince != 0 {
+		t.Errorf("no file: %d ports, full since %d", s.ReplicaPorts, s.ReplicaPortsFullSince)
+	}
+	at := time.Unix(1800000000, 0)
+	var ports []int
+	for p := range mysql.MaxSeenPorts {
+		ports = append(ports, 4000+p)
+	}
+	if err := mysql.RecordReplicaPortsSeen(path, ports, at); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.Snapshot(context.Background()); s.ReplicaPorts != mysql.MaxSeenPorts || s.ReplicaPortsFullSince != 0 {
+		t.Errorf("not full: %d ports, full since %d", s.ReplicaPorts, s.ReplicaPortsFullSince)
+	}
+	if err := mysql.RecordReplicaPortsSeen(path, []int{5000}, at); !errors.Is(err, mysql.ErrSeenPortsFull) {
+		t.Fatal(err)
+	}
+	if s := d.Snapshot(context.Background()); s.ReplicaPorts != mysql.MaxSeenPorts || s.ReplicaPortsFullSince != at.Unix() {
+		t.Errorf("full: %d ports, full since %d; want %d, %d", s.ReplicaPorts, s.ReplicaPortsFullSince, mysql.MaxSeenPorts, at.Unix())
+	}
+}

@@ -147,6 +147,9 @@
 {{with .ReleaseDebt}}
 <div role="alert" class="banner banner-warning mb-4" data-release-debt>{{template "banner-icon" "warning"}}<div class="flex-1">{{.}}</div></div>
 {{end}}
+{{with .ReplicaPortsFull}}
+<div role="alert" class="banner banner-warning mb-4" data-replica-ports-full>{{template "banner-icon" "warning"}}<div class="flex-1">{{.}}</div></div>
+{{end}}
 {{with .HeldNoRow}}
 <div role="alert" class="banner banner-error mb-4" data-held-no-row>{{template "banner-icon" "error"}}<div class="flex-1">{{.}}</div></div>
 {{end}}

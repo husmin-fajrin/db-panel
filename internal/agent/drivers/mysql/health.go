@@ -68,6 +68,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	s.StartResult = d.StartResult(d.now())
 	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
 	s.HeldSince = d.heldSince()
+	s.ReplicaPorts, s.ReplicaPortsFullSince = d.replicaPortsReport()
 	s.PutBackPending, s.LiftEscalated = d.liftStatusAt(s.MySQLOK, s.ReadOnly, s.SuperReadOnly)
 	// The claim, from the same lock file read the status gives it from.
 	if _, claimed, why := d.lockState(); claimed != nil && *claimed {
@@ -81,6 +82,20 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 		s.DiskTotal, s.DiskFree, s.MemTotal, s.MemAvailable, s.Load1 = systemStats(d.Sys, datadir)
 	}
 	return s
+}
+
+// replicaPortsReport is the replica-ports file as the health report says it:
+// how many ports, and since when it is marked full (unix seconds; 0 = not
+// marked). A file that cannot be read says nothing (0, 0).
+func (d *Driver) replicaPortsReport() (int, int64) {
+	seen, fullAt, err := readSeenPortsFull(d.seenPortsPath())
+	switch {
+	case err != nil:
+		return 0, 0
+	case fullAt.IsZero():
+		return len(seen), 0
+	}
+	return len(seen), fullAt.Unix()
 }
 
 // mysqlHealth is the MySQL part of Snapshot: the reading, or MySQLOK=false

@@ -48,7 +48,7 @@ const (
 
 // GateRow is one precondition as the operator reads it.
 type GateRow struct {
-	Key    string // agent_version, master_pin, clock, tls, disk, account, perf_schema, backup, approval, master_port, audit_forward, panel_key
+	Key    string // agent_version, master_pin, clock, tls, disk, account, perf_schema, backup, approval, master_port, audit_forward, panel_key, replica_ports
 	Label  string
 	Status GateStatus
 	Detail string // "" when green
@@ -173,6 +173,7 @@ const (
 	keyMasterPort   = "master_port"
 	keyAuditForward = "audit_forward"
 	keyPanelKey     = "panel_key"
+	keyReplicaPorts = "replica_ports"
 
 	labelAgentVersion = "Versi agent"
 	labelMasterPin    = "Pin master"
@@ -186,6 +187,7 @@ const (
 	labelMasterPort   = "Port MySQL master"
 	labelAuditForward = "Log audit"
 	labelPanelKey     = "Cadangan panel.key"
+	labelReplicaPorts = "Daftar port replika"
 )
 
 // Operator texts of plan 5b-2b (G1-G13), word for word. The first %s is
@@ -305,7 +307,7 @@ const rootUser = "root"
 
 // gateRows is the rows of each action, in the order they are shown.
 var gateRows = map[GateAction][]string{
-	GatePromotePlanned: {keyAgentVersion, keyMasterPin, keyClock, keyTLS, keyAccount, keyBackup, keyMasterPort,
+	GatePromotePlanned: {keyAgentVersion, keyMasterPin, keyClock, keyTLS, keyAccount, keyReplicaPorts, keyBackup, keyMasterPort,
 		keyAuditForward, keyPanelKey},
 	GatePromoteEmergency: {keyAgentVersion, keyMasterPin, keyClock, keyTLS, keyAccount, keyBackup, keyMasterPort,
 		keyAuditForward, keyPanelKey},
@@ -388,6 +390,7 @@ func (r *Runner) Gate(in GateInput) (GateResult, error) {
 		keyBackup:        c.backupRow,
 		keyApproval:      c.approvalRow,
 		keyMasterPort:    c.masterPortRow,
+		keyReplicaPorts:  c.replicaPortsRow,
 		keyAuditForward: func() (GateRow, error) {
 			return c.markRow(keyAuditForward, labelAuditForward, store.SettingAuditForwardedAt, textG12a, textG12f)
 		},
@@ -400,6 +403,9 @@ func (r *Runner) Gate(in GateInput) (GateResult, error) {
 		row, err := rules[k]()
 		if err != nil {
 			return GateResult{}, err
+		}
+		if row.Key == "" { // a row shown only when it says something
+			continue
 		}
 		res.Rows = append(res.Rows, row)
 	}
@@ -906,6 +912,33 @@ func (c *gateCtx) markRow(key, label, setting, detail, fix string) (GateRow, err
 		row.Status, row.Detail, row.Fix = GateYellow, detail, fix
 	}
 	return row, nil
+}
+
+// The replica port list row (R-118).
+const (
+	// textReplicaPortsFull is P874.
+	textReplicaPortsFull = "Daftar port replika di master %s penuh sejak %s (%d port), jadi agent menolak mengunci master ini untuk promote terencana."
+	// textReplicaPortsFullFix is P875.
+	textReplicaPortsFullFix = "Di server master jalankan sudo dbpanel agent forget-replica-port semua (tanda penuh dihapus, dan hanya port " +
+		"yang terbukti tidak dipakai yang dibuang). Lalu klik Periksa sekarang di halaman server itu dan muat ulang halaman ini. Bila " +
+		"daftarnya penuh lagi, hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port " +
+		"<port>, atau lepas replika yang memakainya (Lepas replika di panel)."
+)
+
+// replicaPortsRow: red while the master's live report says its replica port
+// list is full, as mysql.lockForPromote refuses then (R-118). Otherwise
+// there is no row: a report without the field (an older agent, a list not
+// read) does not say the list is not full. None for the continuation of a
+// recorded promote (ContinueSent): its master is locked already, and the row
+// must not keep it from being finished.
+func (c *gateCtx) replicaPortsRow() (GateRow, error) {
+	m := c.master
+	if c.in.ContinueSent || !m.live || m.view.Snap.ReplicaPortsFullSince <= 0 {
+		return GateRow{}, nil
+	}
+	since := time.Unix(m.view.Snap.ReplicaPortsFullSince, 0).Local().Format("02-01-2006 15:04")
+	v := red(textReplicaPortsFull, m.srv.Name, since, m.view.Snap.ReplicaPorts)
+	return combine(keyReplicaPorts, labelReplicaPorts, []verdict{v}, textReplicaPortsFullFix), nil
 }
 
 // masterPortRow (yellow only, never red): the master's MySQL port answers

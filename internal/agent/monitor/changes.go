@@ -26,7 +26,8 @@ const (
 // the backup folder's state (backupChanged) and the hold of a replica
 // after a promote that did not finish (HeldSince: appeared, went or
 // began anew), and the lift status lines (PutBackPending appeared or
-// went; its blockers move on every reading; LiftEscalated by its text).
+// went; its blockers move on every reading; LiftEscalated by its text) and
+// the recorded replica ports (their number, and the full mark).
 // The agent's clock
 // (ClockUnixMS) moves on every reading and is not a change. An empty prev
 // is always a change.
@@ -55,6 +56,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
 		backupChanged(prev.Backup, cur.Backup),
 		prev.HeldSince != cur.HeldSince,
+		prev.ReplicaPorts != cur.ReplicaPorts, prev.ReplicaPortsFullSince != cur.ReplicaPortsFullSince,
 		(prev.PutBackPending == "") != (cur.PutBackPending == ""),
 		prev.LiftEscalated != cur.LiftEscalated,
 		prev.PromoteLockClaimed != cur.PromoteLockClaimed,

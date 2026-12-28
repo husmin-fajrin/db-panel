@@ -541,7 +541,7 @@ func TestGuideRedRowsMatchGate(t *testing.T) {
 			labels = append(labels, gate[name])
 		}
 	}
-	if len(labels) != 13 {
+	if len(labels) != 14 {
 		t.Fatalf("gate.go: %d labels; the parse missed some", len(labels))
 	}
 	page, readme := redRowsGuide(t)

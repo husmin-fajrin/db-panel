@@ -193,6 +193,9 @@ type serverDetailPage struct {
 	// HeldNoRow is P237 when the agent holds this server's replication and
 	// the panel has no replica row for it; "" otherwise.
 	HeldNoRow string
+	// ReplicaPortsFull is P876 while the live report of a master says its
+	// replica port list is full; "" otherwise (also: not known).
+	ReplicaPortsFull string
 	// LiftLines are the agent's PutBackPending (P425, P425a) and
 	// LiftEscalated (P427), as its words (agentLine); empty when none.
 	LiftLines []string
@@ -901,6 +904,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.Pins = newPinFacts(srv.Name, v.Snap)
 			p.StartLock = newStartLockFacts(srv.Name, v.Snap)
 			p.LiftLines = liftLines(srv.Name, v.Snap)
+			if monitor.Live(v, p.Online, a.Now(), a.monitorSettings().StaleAfter) {
+				p.ReplicaPortsFull = replicaPortsFullLine(v.Snap)
+			}
 			if srv.Role == store.RoleMaster && v.Snap != nil && v.Snap.MySQLOK && a.Hub.IsOnline(srv.ID) {
 				// The leftover lock marker (P418, or P418a while it refuses
 				// every opening) is in the agent's status, not in its health
@@ -1317,6 +1323,19 @@ func pathID(r *http.Request) (int64, bool) {
 }
 
 func serverURL(id int64) string { return "/servers/" + strconv.FormatInt(id, 10) }
+
+// textReplicaPortsFullPage is P876.
+const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak %s (%d port), jadi agent menolak mengunci server ini untuk " +
+	"promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang."
+
+// replicaPortsFullLine is P876 for a master's report that says its replica
+// port list is full (R-118), "" otherwise.
+func replicaPortsFullLine(snap *proto.HealthSnapshot) string {
+	if snap == nil || snap.RolePin != store.RoleMaster || snap.ReplicaPortsFullSince <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(textReplicaPortsFullPage, fmtDateTime(time.Unix(snap.ReplicaPortsFullSince, 0)), snap.ReplicaPorts)
+}
 
 // liftLines is the line of a lift whose put-back has not landed (P425,
 // P425a) and of the last escalation (P427), as the agent's words.

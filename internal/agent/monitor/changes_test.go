@@ -92,6 +92,8 @@ func TestChanged(t *testing.T) {
 		{name: "quarantine promotion", cur: func(s *proto.HealthSnapshot) { s.QuarantinePromotion = "7-1000" }, want: true},
 		{name: "root release time", cur: func(s *proto.HealthSnapshot) { s.RootReleaseAt = 1 }, want: true},
 		{name: "root release", cur: func(s *proto.HealthSnapshot) { s.RootRelease = "unknown" }, want: true},
+		{name: "port list full", cur: func(s *proto.HealthSnapshot) { s.ReplicaPortsFullSince = 1 }, want: true},
+		{name: "replica port count", cur: func(s *proto.HealthSnapshot) { s.ReplicaPorts = 3 }, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
