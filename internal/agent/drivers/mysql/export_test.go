@@ -482,6 +482,7 @@ var (
 	OptionName           = optionName
 	BaseDirOptionFile    = baseDirOptionFile
 	RootOnlyPath         = rootOnlyPath
+	LockDirProblem       = lockDirProblem
 	BaseDirTail          = baseDirTail
 	ReasonWithTail       = reasonWithTail
 	BypassReason         = bypassReason

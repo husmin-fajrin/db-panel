@@ -136,6 +136,9 @@ func Start(t testing.TB, o Options) *Instance {
 	i.Socket = filepath.Join(i.Dir, "mysql.sock")
 	i.PIDFile = filepath.Join(i.Dir, "mysqld.pid")
 	i.ErrorLog = filepath.Join(i.Dir, "error.log")
+	if i.uid >= 0 {
+		t.Cleanup(mysql.TrustHarnessDir(i.Dir, i.uid))
+	}
 	files := filepath.Join(i.Dir, "files")
 	if err := os.Mkdir(files, 0o755); err != nil {
 		t.Fatal(err)

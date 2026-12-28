@@ -956,17 +956,52 @@ func readableBy(path, name string) (bool, error) {
 // place its profile allows; for a systemd service, the loaded unit must
 // start mysqld in a way that reads it (checkServiceUnit). A locked state is then judged once more
 // against <basedir>/my.cnf for the initscript kind (judgeBaseDir), which
-// can only make it not locked. A state still locked then is not locked
+// can only make it not locked; then the lock file's directory and its
+// parents must be changeable by root alone (judgeLockDir). A state still locked then is not locked
 // while bypassed (Driver.startBypassed: the last start the agent saw did
 // not run the lock file), with bypassReason. Each later step runs only on
 // a locked state and can only unlock it, so the first reason found is the
 // one reported. The state is bounded (boundStartLock).
 func startLockStatus(ctx context.Context, h Host, bypassed bool) proto.StartLockState {
 	st := judgeBaseDir(ctx, h, checkStartLock(ctx, h))
+	st = judgeLockDir(st)
 	if st.Locked && bypassed {
 		st.Locked, st.Reason = false, bypassReason(h.Layout())
 	}
 	return boundStartLock(st)
+}
+
+const (
+	// textLockDirOpen is P906, %[1]s the path another user can change.
+	textLockDirOpen = "kunci start tidak terjamin, direktorinya bisa diubah selain root. Di server ini: " +
+		"sudo chown -h root:root '%[1]s'; sudo chmod go-w '%[1]s' (bila dikarantina, agent tetap menjaganya)"
+	// textLockDirOpenLong is P907, for a path too long to be said twice
+	// within the reason's bound.
+	textLockDirOpenLong = "kunci start tidak terjamin, direktorinya bisa diubah selain root. Jalankan sudo chown -h " +
+		"root:root dan sudo chmod go-w (bila dikarantina, agent tetap menjaganya) pada: %s"
+	// textLockDirUnread is P908: the directory, then the cause.
+	textLockDirUnread = "kunci start tidak terjamin: pemilik dan izin %s tidak bisa diperiksa (%v)"
+)
+
+// judgeLockDir turns a locked state into not locked when the lock file's
+// directory, or a parent, can be changed by another user than root, who
+// could then replace or remove the file (R-115).
+func judgeLockDir(st proto.StartLockState) proto.StartLockState {
+	if !st.Locked {
+		return st
+	}
+	dir := filepath.Dir(st.File)
+	bad, err := lockDirProblem(dir)
+	switch {
+	case err != nil:
+		st.Locked, st.Reason = false, fmt.Sprintf(textLockDirUnread, dir, err)
+	case bad != "":
+		st.Locked, st.Reason = false, fmt.Sprintf(textLockDirOpen, bad)
+		if len(st.Reason) > maxStartLockReason {
+			st.Reason = fmt.Sprintf(textLockDirOpenLong, bad)
+		}
+	}
+	return st
 }
 
 // bypassReasonFormat is P169 (design D52), %s naming what to check.
@@ -1039,8 +1074,57 @@ const maxRootOnlyHops = 40
 // it changes only through its directory, which is an entry too. More
 // than maxRootOnlyHops links, or anything unreadable, counts as not.
 func rootOnlyPath(path string) bool {
-	if !filepath.IsAbs(path) || !rootOnlyEntry("/") {
-		return false
+	bad, err := walkPath(path, func(_ string, fi os.FileInfo, _ bool) bool { return rootOnlyInfo(fi) })
+	return bad == "" && err == nil
+}
+
+// lockDirProblem is rootOnlyPath's walk for the start lock's directory
+// (R-115): the first entry another user than root can change, "" for
+// none. A parent that is root's own sticky directory (/var/tmp) passes:
+// nobody else can rename or remove root's entry in it; dir itself does
+// not.
+func lockDirProblem(dir string) (string, error) {
+	return walkPath(dir, func(path string, fi os.FileInfo, final bool) bool {
+		if rootOnlyInfo(fi) {
+			return true
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return false
+		}
+		if owner, ok := harnessDirs.Load(path); ok && owner == int(st.Uid) && fi.IsDir() && fi.Mode().Perm()&0o022 == 0 {
+			return true
+		}
+		return !final && st.Uid == 0 && fi.IsDir() && fi.Mode()&os.ModeSticky != 0
+	})
+}
+
+// harnessDirs are directories (path to uid) lockDirProblem takes as that
+// user's own.
+var harnessDirs sync.Map
+
+// TrustHarnessDir is for the test harness only (testmysql): its instance
+// directory holds the option file and belongs to the user its mysqld runs
+// as, which no installed server's layout does. The directory's mode is
+// still checked. It returns the function that takes the trust back.
+func TrustHarnessDir(dir string, uid int) (restore func()) {
+	harnessDirs.Store(dir, uid)
+	return func() { harnessDirs.Delete(dir) }
+}
+
+// walkPath resolves path component by component as rootOnlyPath describes
+// and returns the first entry trusted refuses, or "". final is true for
+// the entry the path ends at. err: the path could not be walked.
+func walkPath(path string, trusted func(path string, fi os.FileInfo, final bool) bool) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s: bukan path mutlak", path)
+	}
+	root, err := os.Lstat("/")
+	if err != nil {
+		return "", err
+	}
+	if !trusted("/", root, false) {
+		return "/", nil
 	}
 	cur := "/"
 	rest := splitPath(path)
@@ -1057,26 +1141,33 @@ func rootOnlyPath(path string) bool {
 		}
 		next := filepath.Join(cur, c)
 		fi, err := os.Lstat(next)
-		if err != nil || !rootOnlyInfo(fi) {
-			return false
+		if err != nil {
+			return "", err
 		}
-		if fi.Mode()&os.ModeSymlink == 0 {
+		link := fi.Mode()&os.ModeSymlink != 0
+		if !trusted(next, fi, !link && len(rest) == 0) {
+			return next, nil
+		}
+		if !link {
 			cur = next
 			continue
 		}
 		if hops++; hops > maxRootOnlyHops {
-			return false
+			return "", fmt.Errorf("%s: terlalu banyak symlink", path)
 		}
 		target, err := os.Readlink(next)
-		if err != nil || target == "" {
-			return false
+		if err != nil {
+			return "", err
+		}
+		if target == "" {
+			return "", fmt.Errorf("%s: symlink kosong", next)
 		}
 		if filepath.IsAbs(target) {
 			cur = "/"
 		}
 		rest = append(splitPath(target), rest...)
 	}
-	return true
+	return "", nil
 }
 
 // splitPath is p's components in order, empty ones included.

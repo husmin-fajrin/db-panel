@@ -1237,6 +1237,17 @@ baca-saja) membuat MySQL-nya bisa ditulis.
 `set-role quarantined` membuat agent yang berjalan menulis kunci start
 dalam 5 detik.
 
+Kunci start baru dianggap terjamin ("Terkunci") bila direktori berkasnya dan
+semua direktori induknya hanya bisa diubah root (milik root, tanpa izin tulis
+grup atau lainnya). Paket MySQL di Ubuntu sudah begitu (`/etc/mysql/...`,
+`root:root`, 0755). Bila tidak, peringatan kunci start di panel memuat sebab
+dari agent berikut; sesudah perintahnya dijalankan, agent memeriksa lagi
+sendiri:
+
+- "kunci start tidak terjamin, direktorinya bisa diubah selain root. Di server ini: sudo chown -h root:root '`<direktori>`'; sudo chmod go-w '`<direktori>`' (bila dikarantina, agent tetap menjaganya)"
+- Bila namanya terlalu panjang: "kunci start tidak terjamin, direktorinya bisa diubah selain root. Jalankan sudo chown -h root:root dan sudo chmod go-w (bila dikarantina, agent tetap menjaganya) pada: `<direktori>`"
+- "kunci start tidak terjamin: pemilik dan izin `<direktori>` tidak bisa diperiksa (`<sebab>`)"
+
 Master bisa dikunci dan dibuka langsung di servernya:
 
 ```sh
