@@ -12,6 +12,13 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.1 sampai 0.2.132 | penanda kemajuan; jangan dipasang sendiri-sendiri |
 | 0.2.156 | **rilis** (cabang `main`); memuat semua perubahan 0.2.134 sampai 0.2.156 (akun per replika dan pemeriksaan sertifikat wajib), diaudit dan diuji sebagai satu kesatuan. Dipasang dari nol: pemasangan 0.2.133 tidak dipindahkan otomatis |
 | 0.2.134 sampai 0.2.155 | penanda kemajuan; jangan dipasang sendiri-sendiri |
+| 0.2.157 dan sesudahnya | penanda kemajuan (belum diaudit sebagai satu kesatuan); jangan dipasang |
+
+## 0.2.157 dan sesudahnya (belum dirilis)
+
+| Versi | Tugas | Isi |
+|---|---|---|
+| 0.2.157 | kunci backup di kandidat | Promote ke replika yang sedang di-backup (ada sesi memegang `LOCK INSTANCE FOR BACKUP`) kini ditolak **sebelum master disentuh**, dengan pesan yang menyebut sebabnya; sebelumnya promote terencana gagal setelah master dikunci dan master tetap baca-saja. Agent di kandidat memeriksa lagi tepat sebelum klaim, sehingga kegagalan di sana membuka master kembali. Bila galat itu tetap muncul sesudah klaim, pesannya menyebut backup sebagai sebab dan jalan keluar yang ada. Server yang tidak mencatat kunci ini, agent versi lama, dan pembacaan yang gagal pada promote darurat hanya menghasilkan peringatan di log pekerjaan; promote terencana dengan pembacaan gagal berhenti dan boleh diulang. |
 
 ## 0.2.134 sampai 0.2.156 (akun per replika dan TLS wajib; dirilis sebagai 0.2.156)
 
