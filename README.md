@@ -1282,9 +1282,13 @@ menyelesaikan langkah sisanya, lalu menulis "Berkas kunci promosi sudah
 dihapus, tetapi penghapusan itu belum tentu tersimpan ke disk (<sebab>): bila
 listrik padam, berkas itu bisa muncul lagi dan mengunci server ini lagi.
 Periksa disk server ini; bila itu terjadi, jalankan lagi: sudo dbpanel agent
-unlock-master". Di akhir promote, keadaan yang sama ditulis "server ini sudah
-master, tetapi penghapusan kunci atau pin lama belum tentu tersimpan ke disk
-(periksa disk server ini): <sebab>".
+unlock-master". Di akhir promote, bila pin master atau penghapusan kunci atau
+pin lama belum tersimpan, pekerjaannya gagal dengan "server ini sudah master dan
+bisa ditulis, tetapi penulisan pin baru atau penghapusan kunci atau pin lama
+belum tentu tersimpan ke disk. Periksa disk server ini. Bila listrik padam,
+kunci atau pin lama bisa muncul lagi dan server ini bisa menjadi baca-saja.
+Tekan tombol Ulangi untuk menyelesaikan promote; bila kunci lama muncul lagi,
+jalankan sudo dbpanel agent unlock-master di server ini. Sebab: <sebab>".
 
 Di bawah kunci promote sebuah kandidat (bukan kunci `lock-master`),
 `unlock-master` bertanya dulu: "Server ini dikunci untuk promote kandidat
