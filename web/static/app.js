@@ -273,11 +273,8 @@
             tambahBaris(d);
           }
         });
-        es.addEventListener("job_update", (e) => {
-          const d = JSON.parse(e.data);
-          if (d.id !== id) {
-            return;
-          }
+        // terapkan menampilkan satu job_update.
+        const terapkan = (d) => {
           if (d.step_status !== undefined) {
             // Ikon dan sorotan langkah mengikuti statusnya (app.css,
             // data-langkah).
@@ -329,6 +326,41 @@
             if (badge) {
               setBadge(badge, status);
             }
+          }
+        };
+        // job_update yang terbit selama aliran putus tidak dikirim ulang:
+        // setiap kali tersambung, status pekerjaan dan tahapnya dibaca dari
+        // /jobs/{id}/state (halaman dimuat ulang bila tombolnya jadi lain).
+        // Selama pembacaan, event job_update ditahan supaya urutan tetap.
+        let tertunda = null;
+        const selaraskan = () => {
+          if (tertunda) {
+            return;
+          }
+          tertunda = [];
+          fetch(`/jobs/${id}/state`, { headers: { Accept: "application/json" } })
+            .then((r) => (r.ok && !keLogin(r) ? r.json() : Promise.reject(new Error(String(r.status)))))
+            .then((s) => {
+              s.steps.forEach(terapkan);
+              terapkan({ status: s.status });
+            })
+            .catch(() => {}) // isi lama tetap tampil; sambungan berikutnya mencoba lagi
+            .finally(() => {
+              const antre = tertunda;
+              tertunda = null;
+              antre.forEach(terapkan);
+            });
+        };
+        es.addEventListener("open", selaraskan);
+        es.addEventListener("job_update", (e) => {
+          const d = JSON.parse(e.data);
+          if (d.id !== id) {
+            return;
+          }
+          if (tertunda) {
+            tertunda.push(d);
+          } else {
+            terapkan(d);
           }
         });
       },

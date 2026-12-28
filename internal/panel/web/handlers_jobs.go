@@ -589,6 +589,32 @@ func (a *app) jobLog(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
+// jobStateStep is one step as GET /jobs/{id}/state answers it, in the words
+// of a job_update event.
+type jobStateStep struct {
+	Step    int    `json:"step"`
+	Status  string `json:"step_status"`
+	Message string `json:"message"`
+}
+
+// jobState answers the job's status and steps: the job page asks when its
+// event stream (re)connects, for the job_update events it missed.
+func (a *app) jobState(w http.ResponseWriter, r *http.Request) {
+	job, steps, ok := a.jobFromPath(w, r)
+	if !ok {
+		return
+	}
+	out := struct {
+		Status string         `json:"status"`
+		Steps  []jobStateStep `json:"steps"`
+	}{Status: job.Status, Steps: make([]jobStateStep, 0, len(steps))}
+	for _, s := range steps {
+		out.Steps = append(out.Steps, jobStateStep{Step: s.Idx, Status: s.Status, Message: s.Message})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
 // jobFromPath loads the job named by {id}, answering 404 (or 500) and
 // returning false when it cannot.
 func (a *app) jobFromPath(w http.ResponseWriter, r *http.Request) (store.Job, []store.JobStep, bool) {

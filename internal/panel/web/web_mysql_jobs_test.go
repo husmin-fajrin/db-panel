@@ -1873,3 +1873,58 @@ func TestJobPageScriptShowsNotStoredReason(t *testing.T) {
 		}
 	}
 }
+
+// TestJobStateEndpoint: GET /jobs/{id}/state answers the job's status and
+// steps, so the job page learns what an SSE reconnect missed, without
+// extending the session.
+func TestJobStateEndpoint(t *testing.T) {
+	e, _, clock := windowEnv(t)
+	c := e.cookie()
+	newTestJob(t, e.st, waitingJob, orchestrator.KindPrepareMaster, "Periksa master")
+	now := time.Now().UTC()
+	if err := e.st.SetStep(waitingJob, 0, store.StepDone, "selesai <b>", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateJob(waitingJob, store.JobWaiting, 0, "", now); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(50 * time.Minute)
+	rec := e.do("GET", "/jobs/"+waitingJob+"/state", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	var got struct {
+		Status string `json:"status"`
+		Steps  []struct {
+			Step    int    `json:"step"`
+			Status  string `json:"step_status"`
+			Message string `json:"message"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("body %q: %v", rec.Body.String(), err)
+	}
+	if got.Status != store.JobWaiting || len(got.Steps) == 0 || got.Steps[0].Step != 0 ||
+		got.Steps[0].Status != store.StepDone || got.Steps[0].Message != "selesai <b>" {
+		t.Fatalf("state = %+v", got)
+	}
+	if rec := e.do("GET", "/jobs/"+waitingJob+"/state", nil, nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("without a session: %d", rec.Code)
+	}
+	clock.Add(11 * time.Minute)
+	if _, ok := e.sessions.Peek(c.Value); ok {
+		t.Fatal("the state request extended the session")
+	}
+}
+
+// The job page asks for the state each time its event stream (re)connects
+// and applies it like a job_update.
+func TestJobPageScriptRereadsStatus(t *testing.T) {
+	b, err := os.ReadFile("../../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`es.addEventListener("open", selaraskan)`, "fetch(`/jobs/${id}/state`"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("app.js lacks %q", want)
+		}
+	}
+}

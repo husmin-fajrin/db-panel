@@ -67,6 +67,7 @@ func TestSecurityHeadersOnEveryAnswerClass(t *testing.T) {
 		{"status fragment", http.StatusOK, "no-store", e.do("GET", "/servers/1/status-fragment", nil, c)},
 		{"connections fragment", http.StatusOK, "no-store", e.do("GET", "/servers/1/connections-fragment", nil, c)},
 		{"/jobs/{id}/log", http.StatusOK, "no-store", e.do("GET", "/jobs/"+jobID+"/log?after=0", nil, c)},
+		{"/jobs/{id}/state", http.StatusOK, "no-store", e.do("GET", "/jobs/"+jobID+"/state", nil, c)},
 		{"salvage download", http.StatusOK, "no-store", e.do("GET", downloadURL(salvageName, salvageTok), nil, c)},
 		{"static 404", http.StatusNotFound, "no-store", e.do("GET", "/static/nope.css", nil, nil)},
 		{"static directory", http.StatusNotFound, "no-store", e.do("GET", "/static/", nil, nil)},

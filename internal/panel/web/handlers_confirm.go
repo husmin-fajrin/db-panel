@@ -176,9 +176,14 @@ func confirmHash(token string) string {
 
 // sessionHash is the fingerprint a confirmation token is bound to: the
 // SHA-256 of the request's session ID, which stays when the session's token
-// is renewed.
+// is renewed. Without a session it is "", which no token is issued for or
+// taken with.
 func sessionHash(r *http.Request) string {
-	return confirmHash(auth.SessionIDFrom(r.Context()))
+	id := auth.SessionIDFrom(r.Context())
+	if id == "" {
+		return ""
+	}
+	return confirmHash(id)
 }
 
 // issueConfirm checks the session user's password and answers a one-time
@@ -264,6 +269,11 @@ func (a *app) issueConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	a.ConfirmLimiter.Reset(sk)
 	a.ConfirmLongLimiter.Reset(sk)
+	// A client that left while its password was checked would never get the
+	// new cookie, and would be logged out.
+	if r.Context().Err() != nil {
+		return
+	}
 	renewed, ok := a.Sessions.Rotate(sessionToken)
 	if !ok {
 		// Renewed by another request while the password was checked, or
@@ -281,12 +291,17 @@ func (a *app) issueConfirm(w http.ResponseWriter, r *http.Request) {
 // detail and answers 200 {"token": ...}.
 func (a *app) writeConfirmToken(w http.ResponseWriter, r *http.Request, username, action, kind string, id int64,
 	viaWindow bool, detail map[string]any) {
+	session := sessionHash(r)
+	if session == "" {
+		a.internalError(w, "add confirmation", errors.New("no session in the request"))
+		return
+	}
 	raw := make([]byte, confirmTokenBytes)
 	rand.Read(raw) // never fails (crypto/rand)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	now := a.Now()
 	err := a.Store.AddConfirmation(store.Confirmation{TokenHash: confirmHash(token), Username: username,
-		SessionHash: sessionHash(r),
+		SessionHash: session,
 		Action:      action, TargetKind: kind, TargetID: id, ExpiresAt: now.Add(confirmTTL), ViaWindow: viaWindow})
 	if err != nil {
 		a.internalError(w, "add confirmation", err)

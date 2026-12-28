@@ -1,8 +1,10 @@
 package web_test
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -249,5 +251,33 @@ func TestConcurrentConfirmsOneRenews(t *testing.T) {
 	}
 	if all, _ := confirmRows(t, e); all != 1 {
 		t.Fatalf("confirmations = %d, want 1", all)
+	}
+}
+
+// TestConfirmFromAGoneClientDoesNotRenew: a browser that left while its
+// password was checked would never get the new cookie, so the token stays.
+func TestConfirmFromAGoneClientDoesNotRenew(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e, _, _ := controlEnv(t, func(d *web.Deps) {
+		d.CheckPassword = func(_, _ string) bool { cancel(); return true }
+	})
+	c := e.cookie()
+	before := c.Value
+	req := httptest.NewRequestWithContext(ctx, "POST", "/confirm",
+		strings.NewReader(confirmForm(web.ActResync, "replica", 2, testPassword).Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", testOrigin)
+	req.AddCookie(c)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if k := sessionCookie(rec); k != nil {
+		t.Fatalf("a cookie for a client that left: %v", k)
+	}
+	if _, ok := e.sessions.Peek(before); !ok || e.sessions.Replaced(before) {
+		t.Fatal("the token was replaced for a client that left")
+	}
+	if all, _ := confirmRows(t, e); all != 0 {
+		t.Fatalf("confirmations = %d, want none", all)
 	}
 }

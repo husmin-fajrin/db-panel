@@ -279,3 +279,31 @@ func TestSalvageStalledReaderCut(t *testing.T) {
 		t.Fatal("salvage download to a stalled client still running after 10 s (WriteTimeout 300 ms)")
 	}
 }
+
+// TestEventsReconnectAfterRenewal: a proved password ends the stream opened
+// with the replaced token; the reconnect with the browser's new cookie gets
+// events again.
+func TestEventsReconnectAfterRenewal(t *testing.T) {
+	e, _, _ := controlEnv(t)
+	web.SetPingInterval(e.broker, 50*time.Millisecond)
+	srv := serveWithWriteTimeout(t, e.h, 0)
+	c := e.cookie()
+	old := copyCookie(c)
+	lines := openStream(t, srv, old)
+	waitLine(t, lines, ": ping", 3*time.Second)
+	if code, _ := e.postConfirm(web.ActResync, "replica", 2, testPassword, c); code != http.StatusOK {
+		t.Fatalf("confirm: %d", code)
+	}
+	timeout := time.After(3 * time.Second)
+	for ended := false; !ended; {
+		select {
+		case _, ok := <-lines:
+			ended = !ok
+		case <-timeout:
+			t.Fatal("the replaced token's stream still open 3 s after the renewal")
+		}
+	}
+	lines = openStream(t, srv, c)
+	e.broker.Publish("job_update", map[string]any{"id": "x", "status": "success"})
+	waitLine(t, lines, "event: job_update", 3*time.Second)
+}

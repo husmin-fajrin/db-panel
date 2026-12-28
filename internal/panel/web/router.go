@@ -304,6 +304,7 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("GET /jobs", authed(a.listJobs))
 	handle("GET /jobs/{id}", authed(a.jobDetail))
 	handle("GET /jobs/{id}/log", quiet(a.jobLog))
+	handle("GET /jobs/{id}/state", quiet(a.jobState))
 	handle("POST /jobs/{id}/approve", authedPost(a.approveJob))
 	handle("POST /jobs/{id}/retry", authedPost(a.retryJob))
 	handle("POST /jobs/{id}/retry/prepare", authedPost(a.prepareRetry))
