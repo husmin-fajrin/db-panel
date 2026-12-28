@@ -99,6 +99,23 @@ func TestForgetReplicaAsksWhenConnected(t *testing.T) {
 	}
 	const ask = "127.0.0.1 masih tersambung ke server ini dan membaca binary log-nya sekarang."
 
+	// A lookup that fails says nothing about who is connected (P909).
+	const unsure = "Tidak bisa dipastikan apakah tidak-ada.invalid masih tersambung"
+	recordName := func() {
+		t.Helper()
+		if err := mysql.RecordReplicasSeen(seen, []string{"tidak-ada.invalid"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordName()
+	if code, out, errOut := run("", "forget-replica", "tidak-ada.invalid"); code != 1 || !strings.Contains(out, unsure) || !listed("tidak-ada.invalid") {
+		t.Errorf("failed lookup: %d, %q, %q", code, out, errOut)
+	}
+	if code, out, errOut := run("", "forget-replica", "tidak-ada.invalid", "--ya"); code != 0 || strings.Contains(out, unsure) ||
+		!strings.Contains(errOut, "tidak bisa dipastikan apakah tidak-ada.invalid") || listed("tidak-ada.invalid") {
+		t.Errorf("failed lookup --ya: %d, %q, %q", code, out, errOut)
+	}
+
 	record()
 	for _, in := range []string{"", "tidak\n"} {
 		code, out, errOut := run(in, "forget-replica", "127.0.0.1")
@@ -107,7 +124,7 @@ func TestForgetReplicaAsksWhenConnected(t *testing.T) {
 		}
 	}
 	code, out, errOut := run("ya\n", "forget-replica", "127.0.0.1")
-	if code != 0 || !strings.Contains(out, ask) || !strings.Contains(out, "replika 127.0.0.1 dihapus") || listed("127.0.0.1") {
+	if code != 0 || !strings.Contains(out, ask) || !strings.Contains(out, "tunggu satu menit") || !strings.Contains(out, "replika 127.0.0.1 dihapus") || listed("127.0.0.1") {
 		t.Errorf("ya: %d, %q, %q", code, out, errOut)
 	}
 	record()

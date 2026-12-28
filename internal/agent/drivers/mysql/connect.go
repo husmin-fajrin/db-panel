@@ -243,7 +243,7 @@ func MissingAdminGrants(ctx context.Context, c *sql.Conn, account string) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("baca hak akses MySQL: %w", err)
 	}
-	out := missingGrants(grants, account, requiredGrants(replicaGrants, version))
+	out := missingGrantsRevoked(grants, account, requiredGrants(replicaGrants, version))
 	show, err := listingProvable(ctx, c, grants, user, host)
 	if err != nil {
 		return nil, err
@@ -535,14 +535,26 @@ func isDynamic(priv string) bool { return strings.Contains(priv, "_") }
 // missingGrants returns the GRANT statements that would give account what
 // req requires and the statements in grants (SHOW GRANTS rows) lack.
 // WITH GRANT OPTION belongs to its statement: the static privileges share
-// one flag, every dynamic privilege has its own.
+// one flag, every dynamic privilege has its own. A partial revoke does not
+// count here: these statements refuse connect, preflight, a load and
+// Siapkan master, and a revoke on a schema of its own must not (R354).
 func missingGrants(grants []string, account string, req grantSet) []string {
+	return missingAfter(grants, account, req, false)
+}
+
+// missingGrantsRevoked is missingGrants that also counts a partly revoked
+// privilege as missing: grant-admin's reading.
+func missingGrantsRevoked(grants []string, account string, req grantSet) []string {
+	return missingAfter(grants, account, req, true)
+}
+
+func missingAfter(grants []string, account string, req grantSet, countRevokes bool) []string {
 	held := map[string]bool{}      // privilege -> held
 	grantable := map[string]bool{} // privilege -> held WITH GRANT OPTION
 	staticGO, all, allGO := false, false, false
 	revoked := map[string]bool{} // privilege -> partly revoked on some database
 	for _, g := range grants {
-		if m := revokedPrivileges.FindStringSubmatch(strings.TrimSpace(g)); m != nil {
+		if m := revokedPrivileges.FindStringSubmatch(strings.TrimSpace(g)); m != nil && countRevokes {
 			for _, priv := range strings.Split(m[1], ",") {
 				revoked[strings.TrimSpace(priv)] = true
 			}

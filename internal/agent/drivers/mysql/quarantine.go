@@ -77,7 +77,9 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		}
 		res, err := d.lockedQuarantine(ctx, h, p)
 		if err != nil {
-			return nil, err
+			// The outcome stands; the failure also says what the stored
+			// account lacks (R-137).
+			return nil, noted(err, d.refusalGrantsNote(ctx, h, p.NewMaster))
 		}
 		// After the quarantine and outside promoteMu: the check only adds a
 		// report (R-137).
@@ -891,6 +893,14 @@ func seenAddr(ctx context.Context, path, host string) (string, bool, error) {
 // names: the address itself, else a forward-confirmed reverse name of it
 // (confirmedNames). Names compare case-insensitively.
 func matchAddr(ctx context.Context, host string, shown []string) (string, bool) {
+	ip, ok, _ := matchAddrChecked(ctx, host, shown)
+	return ip, ok
+}
+
+// matchAddrChecked is matchAddr that, without a match, also reports the
+// lookup that failed when "no match" rests on it: host's own forward
+// lookup, or, with a name among shown, a reverse or confirming lookup.
+func matchAddrChecked(ctx context.Context, host string, shown []string) (string, bool, error) {
 	has := func(s string) bool {
 		for _, e := range shown {
 			if strings.EqualFold(e, s) {
@@ -900,24 +910,35 @@ func matchAddr(ctx context.Context, host string, shown []string) (string, bool) 
 		return false
 	}
 	ips := []net.IP{net.ParseIP(host)}
+	var forward, reverse error
 	if ips[0] == nil {
 		rctx, cancel := context.WithTimeout(ctx, peerTimeout)
-		ips, _ = lookupIP(rctx, host)
+		ips, forward = lookupIP(rctx, host)
 		cancel()
 	}
 	for _, ip := range ips {
 		if has(ip.String()) {
-			return ip.String(), true
+			return ip.String(), true, nil
 		}
 	}
 	for _, ip := range ips {
-		for _, n := range confirmedNames(ctx, ip) {
+		names, err := confirmedNames(ctx, ip)
+		if err != nil {
+			reverse = err
+		}
+		for _, n := range names {
 			if has(n) {
-				return ip.String(), true
+				return ip.String(), true, nil
 			}
 		}
 	}
-	return "", false
+	if forward != nil {
+		return "", false, forward
+	}
+	if slices.ContainsFunc(shown, func(s string) bool { return net.ParseIP(s) == nil }) {
+		return "", false, reverse
+	}
+	return "", false, nil
 }
 
 // dialAt is c read at addr (a verified address of c.Host), the name kept
@@ -929,23 +950,30 @@ func dialAt(c proto.PeerCred, addr string) proto.PeerCred {
 	return c
 }
 
-// confirmedNames are the reverse names of ip that resolve back to ip.
-func confirmedNames(ctx context.Context, ip net.IP) []string {
+// confirmedNames are the reverse names of ip that resolve back to ip; the
+// error is a lookup that could not be made. An answer that there is no such
+// name (IsNotFound) is an answer, not an error.
+func confirmedNames(ctx context.Context, ip net.IP) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, peerTimeout)
 	defer cancel()
-	names, _ := lookupAddr(ctx, ip.String())
+	var failed error
+	note := func(err error) {
+		if de, ok := errors.AsType[*net.DNSError](err); err != nil && (!ok || !de.IsNotFound) {
+			failed = err
+		}
+	}
+	names, err := lookupAddr(ctx, ip.String())
+	note(err)
 	var out []string
 	for _, n := range names {
 		n = strings.TrimSuffix(n, ".")
-		fwd, _ := lookupIP(ctx, n)
-		for _, f := range fwd {
-			if f.Equal(ip) {
-				out = append(out, n)
-				break
-			}
+		fwd, err := lookupIP(ctx, n)
+		note(err)
+		if slices.ContainsFunc(fwd, ip.Equal) {
+			out = append(out, n)
 		}
 	}
-	return out
+	return out, failed
 }
 
 // settleRebuilt is Pins.settleRebuilt under promoteMu (the guard reads the

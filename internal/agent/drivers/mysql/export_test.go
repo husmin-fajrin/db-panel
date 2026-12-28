@@ -1946,3 +1946,13 @@ func SetQuarantineGrants(read func(context.Context, Host) (string, []string, err
 	grantsCheckWait = wait
 	return func() { readStoredMissing, grantsCheckWait = oldRead, oldWait }
 }
+
+// PanelMasterGrants are the statements that give account exactly what the
+// panel asks of a master's admin account on a server running version.
+func PanelMasterGrants(account, version string) []string {
+	return missingGrants(nil, account, requiredGrants(masterGrants, version))
+}
+
+// NewStoredRefused is the grants read's error for a stored login MySQL
+// refused.
+func NewStoredRefused(msg string) error { return &storedRefused{msg} }

@@ -316,10 +316,21 @@ func binlogDumpHosts(ctx context.Context, db *sql.DB) ([]string, error) {
 // own threads, so an empty answer proves nothing.
 var errNoProcess = errors.New("akun MySQL agent tidak punya hak PROCESS, jadi daftar sambungan tidak terlihat penuh")
 
+// LookupError: binary logs are being read from Shown, none of which was
+// matched with the host asked about, and a name lookup that could have
+// matched it failed.
+type LookupError struct {
+	Shown []string
+	Err   error
+}
+
+func (e *LookupError) Error() string { return e.Err.Error() }
+func (e *LookupError) Unwrap() error { return e.Err }
+
 // ReplicaConnected reports whether a Binlog Dump thread on h's MySQL comes
 // from host now (matchAddr, as for a promote candidate). A list that cannot
-// be read, or that the account cannot see in full, is an error: never "not
-// connected".
+// be read, or that the account cannot see in full, is an error, and so is a
+// failed name lookup (*LookupError): never "not connected".
 func ReplicaConnected(ctx context.Context, h Host, host string) (bool, error) {
 	db, err := h.Open(ctx)
 	if err != nil {
@@ -334,8 +345,12 @@ func ReplicaConnected(ctx context.Context, h Host, host string) (bool, error) {
 		return true, nil
 	}
 	if len(hosts) > 0 {
-		if _, ok := matchAddr(ctx, host, hosts); ok {
+		_, ok, err := matchAddrChecked(ctx, host, hosts)
+		if ok {
 			return true, nil
+		}
+		if err != nil {
+			return false, &LookupError{Shown: hosts, Err: err}
 		}
 	}
 	grants, err := showGrants(ctx, db)

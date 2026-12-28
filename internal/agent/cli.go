@@ -1852,10 +1852,21 @@ const unlockMasterDone = "MySQL server ini bisa ditulis lagi, dan tetap begitu s
 const (
 	// textForgetConnectedAsk is P899, %[1]s the host.
 	textForgetConnectedAsk = "%[1]s masih tersambung ke server ini dan membaca binary log-nya sekarang. Bila dilupakan, " +
-		"penjaga kunci promosi tidak lagi menunggunya padahal ia masih mengikuti server ini, dan selama tersambung agent " +
-		"bisa mencatatnya lagi. Bila replika itu memang tidak dipakai lagi, sebaiknya batalkan, hentikan dulu " +
+		"penjaga kunci promosi tidak lagi menunggunya, dan selama tersambung agent bisa mencatatnya lagi. Bila " +
+		"replikasinya baru saja dihentikan, sambungannya bisa masih terlihat sebentar: batalkan, tunggu satu menit, lalu " +
+		"jalankan perintah ini lagi. Bila replika itu masih mereplikasi padahal tidak dipakai lagi, batalkan, hentikan dulu " +
 		"replikasinya (Lepas replika di panel, atau sebagai root MySQL di replika itu: STOP REPLICA; RESET REPLICA ALL;), " +
-		"lalu jalankan perintah ini lagi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan: "
+		"tunggu satu menit, lalu jalankan perintah ini lagi. " + textForgetConfirm
+	// textForgetConfirm ends P899 and P909.
+	textForgetConfirm = "Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan: "
+	// textForgetNamesAsk is P909: the host, the cause, then where the
+	// binary log is read from.
+	textForgetNamesAsk = "Tidak bisa dipastikan apakah %[1]s masih tersambung ke server ini: pencarian nama (DNS) gagal " +
+		"(%[2]v), sedangkan binary log server ini sedang dibaca dari %[3]s. Bila salah satunya %[1]s dan ia dilupakan, " +
+		"penjaga kunci promosi tidak lagi menunggunya. Pastikan %[1]s tidak menerima tulisan aplikasi. " + textForgetConfirm
+	// textForgetNamesYa is P910: the host, then the cause.
+	textForgetNamesYa = "Perhatian: tidak bisa dipastikan apakah %s masih tersambung ke server ini (pencarian nama gagal: " +
+		"%v); tetap dilupakan karena --ya."
 	// textForgetCancelled is P900.
 	textForgetCancelled = "Dibatalkan; daftar replika dan kunci promosi tidak diubah."
 	// textForgetConnectedYa is P901, what --ya bypasses: the host.
@@ -1923,13 +1934,23 @@ func mainForgetReplica(args []string, in io.Reader, stdout, stderr io.Writer) in
 	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
 		host = h
 	}
-	switch connected, err := replicaConnectedNow(dir, host); {
+	connected, err := replicaConnectedNow(dir, host)
+	var names *mysql.LookupError
+	ask := ""
+	switch {
+	case errors.As(err, &names) && yes:
+		fmt.Fprintf(stderr, textForgetNamesYa+"\n", host, names.Err)
+	case names != nil:
+		ask = fmt.Sprintf(textForgetNamesAsk, host, names.Err, strings.Join(names.Shown, ", "))
 	case err != nil:
 		fmt.Fprintf(stderr, textForgetUnread+"\n", err, host, host)
 	case connected && yes:
 		fmt.Fprintf(stderr, textForgetConnectedYa+"\n", host)
 	case connected:
-		fmt.Fprintf(stdout, textForgetConnectedAsk, host)
+		ask = fmt.Sprintf(textForgetConnectedAsk, host)
+	}
+	if ask != "" {
+		fmt.Fprint(stdout, ask)
 		answer, err := newPromptReader(in).line()
 		if err != nil {
 			fmt.Fprintln(stdout)

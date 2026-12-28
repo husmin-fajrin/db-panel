@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,5 +128,43 @@ func TestStartLockDirectoryLongPathKeepsTheFix(t *testing.T) {
 	if st.Locked || len(st.Reason) > mysql.MaxStartLockReason || !strings.Contains(st.Reason, "sudo chown -h root:root") ||
 		!strings.Contains(st.Reason, "sudo chmod go-w") || !strings.Contains(st.Reason, filepath.Dir(lock)) {
 		t.Errorf("%d bytes: %+v", len(st.Reason), st)
+	}
+}
+
+// TestTrustHarnessDirOnlyInTestHarness: TrustHarnessDir exempts a directory
+// from the start lock's owner check, so nothing but testmysql may call it.
+func TestTrustHarnessDirOnlyInTestHarness(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..")
+	callers := 0
+	for _, top := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			n := strings.Count(string(b), "TrustHarnessDir(")
+			switch {
+			case n == 0 || filepath.Base(path) == "startlock_dir_test.go":
+			case filepath.Base(path) == "startlock.go":
+				n-- // its declaration
+				if n != 0 {
+					t.Errorf("%s calls TrustHarnessDir", path)
+				}
+			case filepath.Base(filepath.Dir(path)) == "testmysql":
+				callers += n
+			default:
+				t.Errorf("%s calls TrustHarnessDir: only testmysql may", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if callers == 0 {
+		t.Error("no caller found in testmysql: the scan is not looking where it should")
 	}
 }

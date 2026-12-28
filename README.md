@@ -1601,9 +1601,21 @@ Bila host itu **masih tersambung** ke server ini dan membaca binary log-nya
 saat perintah dijalankan, `forget-replica` bertanya dulu. Jawaban selain `ya`
 membatalkan dan tidak mengubah apa pun; `--ya` melewati pertanyaan itu. Teksnya:
 
-- Pertanyaan: "`<host>` masih tersambung ke server ini dan membaca binary log-nya sekarang. Bila dilupakan, penjaga kunci promosi tidak lagi menunggunya padahal ia masih mengikuti server ini, dan selama tersambung agent bisa mencatatnya lagi. Bila replika itu memang tidak dipakai lagi, sebaiknya batalkan, hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di replika itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan perintah ini lagi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan:"
+- Pertanyaan: "`<host>` masih tersambung ke server ini dan membaca binary log-nya sekarang. Bila dilupakan, penjaga kunci promosi tidak lagi menunggunya, dan selama tersambung agent bisa mencatatnya lagi. Bila replikasinya baru saja dihentikan, sambungannya bisa masih terlihat sebentar: batalkan, tunggu satu menit, lalu jalankan perintah ini lagi. Bila replika itu masih mereplikasi padahal tidak dipakai lagi, batalkan, hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di replika itu: STOP REPLICA; RESET REPLICA ALL;), tunggu satu menit, lalu jalankan perintah ini lagi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan:"
 - Dibatalkan: "Dibatalkan; daftar replika dan kunci promosi tidak diubah."
 - Dengan `--ya`: "Perhatian: `<host>` masih tersambung ke server ini dan membaca binary log-nya; tetap dilupakan karena --ya. Selama tersambung, agent bisa mencatatnya lagi di daftar replika."
+
+Bila ada yang sedang membaca binary log server ini, tidak cocok dengan
+`<host>`, dan pencarian nama (DNS) gagal, perintah tidak menganggap `<host>`
+sudah tidak tersambung. Ia bertanya seperti di atas, dengan teks: "Tidak bisa
+dipastikan apakah `<host>` masih tersambung ke server ini: pencarian nama (DNS)
+gagal (`<sebab>`), sedangkan binary log server ini sedang dibaca dari
+`<alamat>`. Bila salah satunya `<host>` dan ia dilupakan, penjaga kunci
+promosi tidak lagi menunggunya. Pastikan `<host>` tidak menerima tulisan
+aplikasi. Ketik ya untuk tetap melupakannya, atau apa saja untuk membatalkan:"
+Dengan `--ya`: "Perhatian: tidak bisa dipastikan apakah `<host>` masih
+tersambung ke server ini (pencarian nama gagal: `<sebab>`); tetap dilupakan
+karena --ya."
 
 Bila MySQL server ini tidak bisa dibaca (misalnya master yang mati), perintah
 tidak bertanya: ia mengatakannya lalu tetap diteruskan, jadi jalan keluar ini
@@ -5733,20 +5745,45 @@ menggantikan langkah SQL dengan tangan:
   **Master lama sempat bisa ditulis** menulis "Agent tidak bisa memeriksa
   atau memasang lagi kunci baca-saja master lama ini …".
 
-Saat mengarantina, agent memeriksa hak akun MySQL yang disimpannya.
-Pemeriksaan ini tidak pernah menolak atau menunda karantina (paling lama 5
-detik sesudah karantina terpasang); hasilnya hanya laporan. Laporan itu tampil
-di log pekerjaan promote dan sesudah tombol **Pasang karantina lagi**, di bawah
-label "Pesan dari agent". Sesudah tombol itu, kalimat panel di depannya adalah
-"Karantina sudah terpasang lagi." Karantina yang dikirim ulang oleh panel tanpa
-pekerjaan (agent sempat terputus) hanya mencatatnya di log panel. Teksnya:
+Saat mengarantina, agent memeriksa hak akun MySQL yang disimpannya yang
+dipakai untuk memasang dan menjaga karantina: `SYSTEM_VARIABLES_ADMIN`,
+`CONNECTION_ADMIN`, dan `PROCESS` (dibaca langsung dari akunnya; hak yang
+hanya dipegang lewat role dihitung kurang). Pemeriksaan ini tidak pernah
+menolak karantina dan menunda jawabannya paling lama 5 detik; hasilnya hanya
+laporan. Laporan itu tampil di log pekerjaan promote dan sesudah tombol
+**Pasang karantina lagi**, di bawah label "Pesan dari agent" (sesudah tombol
+itu, kalimat panel di depannya adalah "Karantina sudah terpasang lagi.").
+Panel juga membuka peringatan **Hak akun MySQL master lama**, satu per server,
+termasuk untuk karantina yang dikirim ulang tanpa pekerjaan (agent sempat
+terputus). Peringatan itu berisi pesan agent dan kalimat "Sesudah haknya
+dilengkapi, klik Segarkan di kartu MySQL halaman server itu; peringatan ini
+tertutup bila panel tidak lagi melihat hak yang kurang." Ia juga tertutup bila
+karantina berikutnya dijawab tanpa laporan, atau server itu tidak lagi
+dikarantina. Teksnya:
 
-- "Akun MySQL agent di server ini (`<akun>`) kurang hak, sehingga penjaga karantina bisa gagal menjaga server ini tetap baca-saja (read-only) dan pembangunan ulang bisa gagal. Karantina tetap dipasang. Jalankan di server ini: sudo dbpanel agent grant-admin. Yang kurang: `<daftar hak>`"
+- "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai penjaga karantina, sehingga penjaga bisa gagal menjaga server ini tetap baca-saja (read-only). Karantina tetap dipasang. Jalankan di server ini: sudo dbpanel agent grant-admin. Yang kurang: `<daftar hak>`"
 - "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apakah lengkap. Karantina tetap dipasang. Sesudah MySQL server ini bisa dibaca, jalankan di server ini: sudo dbpanel agent grant-admin (ia menyebut hak yang kurang, atau bahwa tidak ada); bila perintah itu menolak akun yang tersimpan, jalankan sudo dbpanel agent reset-admin"
 
-Hak yang dicabut sebagian (`partial_revokes`) dihitung kurang; `GRANT` pada
-`*.*` mengembalikannya. Di server yang dikarantina, hak yang hanya dipegang
-lewat role juga dihitung kurang.
+Bila karantinanya **gagal** (misalnya akun itu tidak bisa memasang baca-saja),
+pesan galatnya disambung dengan salah satu teks ini, diikuti satu cara
+memperbaikinya sesuai keadaan server:
+
+- "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai untuk memasang dan menjaga karantina: `<daftar hak>`. `<cara>`"
+- "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`). `<cara>`"
+
+Cara itu salah satu dari:
+
+- Server dipin dikarantina, `super_read_only` dan `read_only` ON: "Jalankan di server ini: sudo dbpanel agent grant-admin, lalu pasang karantina lagi." Bila login yang tersimpan ditolak: "Jalankan di server ini: sudo dbpanel agent reset-admin, lalu pasang karantina lagi."
+- `super_read_only` OFF: "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`; lalu pasang karantina lagi."
+- `super_read_only` ON, belum dipin dikarantina: "super_read_only server ini ON, jadi MySQL menolak GRANT, dan grant-admin hanya bekerja di server yang dipin dikarantina. Jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source `<host:port master baru>`, lalu sudo dbpanel agent grant-admin, lalu pasang karantina lagi."
+- Login yang tersimpan ditolak, di keadaan lain: "Sebagai root MySQL di server ini jalankan SET PERSIST super_read_only = ON; lalu di server ini: sudo dbpanel agent reset-admin, lalu pasang karantina lagi." Bila server belum dipin dikarantina, sebelum `reset-admin` disisipkan "sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source `<host:port master baru>`, lalu".
+- Keadaan server tidak bisa dibaca: "Sesudah MySQL server ini bisa dibaca, pasang karantina lagi; bila haknya masih kurang, pesannya menyebut cara memberinya."
+
+Hak yang dicabut sebagian (`partial_revokes`) hanya dihitung kurang oleh
+`grant-admin`; `GRANT` pada `*.*` mengembalikannya. **Hubungkan MySQL**,
+pemeriksaan, **Siapkan master**, dan pemasangan sertifikat tidak menolak
+karenanya. Di server yang dikarantina, hak yang hanya dipegang lewat role
+dihitung kurang.
 
 Keduanya hanya bekerja di server yang dikarantina, dengan pemeriksaan yang
 sama dengan `drop-database` (peran, kunci baca-saja yang dibuka pekerjaan
