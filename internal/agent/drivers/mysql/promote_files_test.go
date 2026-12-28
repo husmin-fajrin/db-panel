@@ -128,6 +128,21 @@ func TestPromoteLockAndRecordFiles(t *testing.T) {
 	}
 }
 
+// TestPromotedRecordHoldsLargeGTIDSet: the promotion record, written after
+// the new master is open, takes a gtid_executed far over the 64 KiB of the
+// other records.
+func TestPromotedRecordHoldsLargeGTIDSet(t *testing.T) {
+	dir := t.TempDir()
+	p := mustPins(t, dir)
+	gtid := strings.Repeat("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5,", 30000) // about 1.2 MB
+	if err := p.WritePromoted(mysql.Promoted{At: time.Now(), Mode: "planned", OldSource: "10.0.0.1:3306", GTIDExecuted: gtid}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := p.ReadPromoted(); err != nil || !ok || got.GTIDExecuted != gtid {
+		t.Errorf("ReadPromoted = %d bytes of set, %v, %v; want %d", len(got.GTIDExecuted), ok, err, len(gtid))
+	}
+}
+
 // TestBinlogDumpHostsWithoutPort: the host of a processlist row loses its
 // port, IPv6 included; a socket's "localhost" stays.
 func TestBinlogDumpHostsWithoutPort(t *testing.T) {

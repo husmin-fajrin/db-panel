@@ -64,9 +64,14 @@ var SeenFile = "/var/lib/dbpanel/replicas-seen"
 var SeenPortsFile = "/var/lib/dbpanel/replica-ports-seen"
 
 const (
-	// maxRecordSize bounds what is read from the lock and the promotion
-	// record (a gtid_executed can be long).
+	// maxRecordSize bounds what is read from the lock and the other small
+	// records.
 	maxRecordSize = 64 << 10
+	// maxPromotedSize bounds the promotion record instead. It holds the new
+	// master's gtid_executed and is written when writes are already open, so
+	// its size must not fail a promote: this is far over what one message to
+	// the panel carries (proto.MaxMessageBytes).
+	maxPromotedSize = 16 << 20
 	// maxSeenSize bounds what is read from the replicas-seen file.
 	maxSeenSize = 1 << 20
 	// seenDirMode is the mode of the directory RecordReplicasSeen creates.
@@ -1034,14 +1039,14 @@ func (p *Pins) ClearCLILockOf(l PromoteLock) (removed bool, err error) {
 
 // WritePromoted writes the promotion record, replacing any.
 func (p *Pins) WritePromoted(pr Promoted) error {
-	return writeJSON(p.path(PromotedFile), promotedJSON{At: pr.At.UTC().Format(time.RFC3339), Mode: pr.Mode,
-		OldSource: pr.OldSource, GTIDExecuted: pr.GTIDExecuted})
+	return writeJSONMax(p.path(PromotedFile), promotedJSON{At: pr.At.UTC().Format(time.RFC3339), Mode: pr.Mode,
+		OldSource: pr.OldSource, GTIDExecuted: pr.GTIDExecuted}, maxPromotedSize)
 }
 
 // ReadPromoted reads the promotion record; ok is false when there is none.
 func (p *Pins) ReadPromoted() (Promoted, bool, error) {
 	var v promotedJSON
-	ok, err := readJSON(p.path(PromotedFile), &v)
+	ok, err := readJSONMax(p.path(PromotedFile), &v, maxPromotedSize)
 	if err != nil || !ok {
 		return Promoted{}, false, err
 	}
@@ -1052,20 +1057,26 @@ func (p *Pins) ReadPromoted() (Promoted, bool, error) {
 	return Promoted{At: at, Mode: v.Mode, OldSource: v.OldSource, GTIDExecuted: v.GTIDExecuted}, true, nil
 }
 
-func writeJSON(path string, v any) error {
+func writeJSON(path string, v any) error { return writeJSONMax(path, v, maxRecordSize) }
+
+// writeJSONMax is writeJSON for a record of at most max bytes.
+func writeJSONMax(path string, v any, max int) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	// Never a record readJSON refuses to read back (SA-4).
-	if len(b) > maxRecordSize {
-		return fmt.Errorf("%s tidak ditulis: %d byte, lebih dari %d yang bisa dibaca kembali", path, len(b), maxRecordSize)
+	if len(b) > max {
+		return fmt.Errorf("%s tidak ditulis: %d byte, lebih dari %d yang bisa dibaca kembali", path, len(b), max)
 	}
 	return writePin(path, string(b))
 }
 
-func readJSON(path string, v any) (bool, error) {
-	content, ok, err := readTrustedFile(path, maxRecordSize)
+func readJSON(path string, v any) (bool, error) { return readJSONMax(path, v, maxRecordSize) }
+
+// readJSONMax is readJSON for a record of at most max bytes.
+func readJSONMax(path string, v any, max int) (bool, error) {
+	content, ok, err := readTrustedFile(path, max)
 	if err != nil || !ok {
 		return false, err
 	}
