@@ -41,8 +41,17 @@ const (
 	textStopBackupHead   = "STOP REPLICA ditolak karena kunci backup MySQL dipegang di server ini"
 	textStopBackupHolder = ": sambungan id %s (%s)"
 
-	// textCandidateBackupUnseen is P736, a job log line: the server does
-	// not record the lock (%s why), so the promote goes on unchecked.
+	// textStopBackupOwn is P737: the same for a server that holds
+	// transactions of its own (openOwnWrites), where the job page offers
+	// "Teruskan promote" or "Ulangi dari tahap ini" by its flags, and
+	// opening the old master leaves those transactions behind.
+	textStopBackupOwn = "STOP REPLICA ditolak karena kunci backup MySQL dipegang di server ini%s; promote belum dituntaskan " +
+		"dan master lama tetap terkunci. Server ini memuat transaksi yang tidak ada di master lama. Tunggu backup itu selesai, " +
+		"atau minta pemiliknya menghentikannya, lalu tuntaskan promote dari halaman pekerjaan promote itu di panel dengan " +
+		"tombol yang tersedia di sana (\"Teruskan promote\" atau \"Ulangi dari tahap ini\"). Membuka master lama, juga dengan " +
+		"sudo dbpanel agent unlock-master, meninggalkan transaksi yang hanya ada di server ini."
+	// textCandidateBackupUnseen is P736, a job log line: the lock was not
+	// checked (%s why) and the promote goes on.
 	textCandidateBackupUnseen = "kunci backup MySQL di server ini tidak diperiksa: %s. Promote tetap dilanjutkan; " +
 		"pastikan tidak ada backup yang berjalan di sini"
 
@@ -105,14 +114,17 @@ func readBackupLock(ctx context.Context, db *sql.DB) proto.BackupLock {
 }
 
 // candidateBackupFree refuses a promote of db's server while the backup lock
-// is held on it, or its read fails. A server that does not record the lock is
-// let through, with unseen saying why: a promote must not be made impossible
-// by this check, and STOP REPLICA's 3857 has its own answer.
-func candidateBackupFree(ctx context.Context, db *sql.DB) (unseen string, err error) {
+// is held on it, or, for a planned promote, its read fails. A server that does
+// not record the lock, and a failed read in an emergency, are let through with
+// unchecked saying why: the master of an emergency is down and nothing is
+// gained by refusing, and STOP REPLICA's 3857 has its own answer.
+func candidateBackupFree(ctx context.Context, db *sql.DB, emergency bool) (unchecked string, err error) {
 	l := readBackupLock(ctx, db)
 	switch {
 	case ctx.Err() != nil:
 		return "", ctx.Err()
+	case l.Unread != "" && emergency:
+		return l.Unread, nil
 	case l.Unread != "":
 		return "", &commands.ParamError{Msg: fmt.Sprintf(textCandidateBackupUnread, l.Unread)}
 	case l.Held:
@@ -127,9 +139,9 @@ func candidateBackupFree(ctx context.Context, db *sql.DB) (unseen string, err er
 
 // stopRefusedByBackup reports whether STOP REPLICA failed with 3857, and
 // then what the promote answers instead of MySQL's words (whose "UNLOCK
-// INSTANCE" releases nothing from another session): full with the exits of
-// the state, head the cause alone.
-func stopRefusedByBackup(ctx context.Context, db *sql.DB, err error, claimed bool) (full, head error, ok bool) {
+// INSTANCE" releases nothing from another session): full is text (with the
+// exits of the state) naming the holder, head the cause alone.
+func stopRefusedByBackup(ctx context.Context, db *sql.DB, err error, text string) (full, head error, ok bool) {
 	var me *drv.MySQLError
 	if !errors.As(err, &me) || me.Number != errStopWhileBackup {
 		return nil, nil, false
@@ -141,10 +153,6 @@ func stopRefusedByBackup(ctx context.Context, db *sql.DB, err error, claimed boo
 			account = unknownAccount
 		}
 		holder = fmt.Sprintf(textStopBackupHolder, strconv.FormatUint(l.SessionID, 10), account)
-	}
-	text := textStopBackup
-	if claimed {
-		text = textStopBackupClaimed
 	}
 	return &commands.ParamError{Msg: fmt.Sprintf(text, holder)}, errors.New(textStopBackupHead), true
 }

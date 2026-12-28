@@ -774,7 +774,7 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	}
 	// Before the claim: STOP REPLICA below would fail under a backup lock,
 	// with the old master claimed already.
-	unseen, err := candidateBackupFree(ctx, db)
+	unseen, err := candidateBackupFree(ctx, db, false)
 	if err != nil {
 		return "", err
 	}
@@ -805,7 +805,7 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		}
 	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
-		if full, _, ok := stopRefusedByBackup(ctx, db, err, oc != nil); ok {
+		if full, _, ok := stopRefusedByBackup(ctx, db, err, textStopBackupOwn); ok {
 			return "", full
 		}
 		return "", fmt.Errorf("STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi", err)
@@ -1485,13 +1485,18 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// A backup lock on this server would fail STOP REPLICA below, after
 	// the claim: refused here with nothing changed, and once more before
 	// the claim (the relay log step can take minutes).
-	// Said once, here, for a server that does not record the lock.
-	unseen, err := candidateBackupFree(ctx, db)
-	if err != nil {
-		return 0, "", err
+	// That the lock was not checked is said once.
+	said := false
+	backupFree := func() error {
+		unchecked, err := candidateBackupFree(ctx, db, !planned)
+		if unchecked != "" && !said {
+			said = true
+			j.Logf("warn", textCandidateBackupUnseen, unchecked)
+		}
+		return err
 	}
-	if unseen != "" {
-		j.Logf("warn", textCandidateBackupUnseen, unseen)
+	if err := backupFree(); err != nil {
+		return 0, "", err
 	}
 	applied, unapplied, err := applyRelayLog(j, db)
 	if err != nil {
@@ -1518,15 +1523,15 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		if nonce, last, err = d.recheckOldSource(j, db, p, lockBy, firstMarker); err != nil {
 			return 0, "", restore(err)
 		}
-		// A -u marker: the candidate claims the old master, waits for its
-		// lease, reads it once more on the claim session, and opens only
-		// after that (spec 6.2). Any other marker opens as it always did.
 		// Not restore: that clears a promote record and spends its key,
 		// and the old master may be claimed by an earlier run.
-		if _, err := candidateBackupFree(ctx, db); err != nil {
+		if err := backupFree(); err != nil {
 			d.cancelAfterRelay(ctx, j, db, rs, err)
 			return 0, "", err
 		}
+		// A -u marker: the candidate claims the old master, waits for its
+		// lease, reads it once more on the claim session, and opens only
+		// after that (spec 6.2). Any other marker opens as it always did.
 		if claimNeeded(last.st) {
 			var fst PeerState
 			if oc, fst, err = d.claimForOpening(j, p, last.st, last.rule, last.rec); err != nil {
@@ -1540,19 +1545,21 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 				return 0, "", restore(err)
 			}
 		}
-	} else if perr := probePeer(ctx, p.OldSource.Host, p.OldSource.Port, peerTimeout); perr == nil {
-		// The old master came back while the relay log was applied: alive,
-		// locked or not, so no emergency.
-		j.Logf("warn", "master lama %s menjawab lagi sebelum tulis dibuka", key)
-		// After a hold, oldMasterAlive's "left as it was" and its advice
-		// are false (replication stopped, the marker kept): only what was
-		// found is logged (P90).
-		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
-	}
-	if !planned {
-		if _, err := candidateBackupFree(ctx, db); err != nil {
+	} else {
+		// Before the probe: the check may take a while, and the probe
+		// is the last thing before the opening.
+		if err := backupFree(); err != nil {
 			d.cancelAfterRelay(ctx, j, db, rs, err)
 			return 0, "", err
+		}
+		if perr := probePeer(ctx, p.OldSource.Host, p.OldSource.Port, peerTimeout); perr == nil {
+			// The old master came back while the relay log was applied:
+			// alive, locked or not, so no emergency.
+			j.Logf("warn", "master lama %s menjawab lagi sebelum tulis dibuka", key)
+			// After a hold, oldMasterAlive's "left as it was" and its
+			// advice are false (replication stopped, the marker kept):
+			// only what was found is logged (P90).
+			return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 		}
 	}
 	crashPoint("before-record")
@@ -1570,7 +1577,11 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		}
 	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
-		if full, head, ok := stopRefusedByBackup(ctx, db, err, oc != nil); ok {
+		text := textStopBackup
+		if oc != nil {
+			text = textStopBackupClaimed
+		}
+		if full, head, ok := stopRefusedByBackup(ctx, db, err, text); ok {
 			// Nothing opened: a later run must be able to finish.
 			keepKey = true
 			return 0, "", restoreAs(full, head)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
@@ -352,5 +353,75 @@ func TestPromoteOwnWritesBackupLock(t *testing.T) {
 	}
 	if c.claims.Load() != 0 {
 		t.Errorf("%d claims taken", c.claims.Load())
+	}
+}
+
+// wantStopOwn is P737.
+const wantStopOwn = "STOP REPLICA ditolak karena kunci backup MySQL dipegang di server ini: sambungan id %d (%s); promote " +
+	"belum dituntaskan dan master lama tetap terkunci. Server ini memuat transaksi yang tidak ada di master lama. Tunggu " +
+	"backup itu selesai, atau minta pemiliknya menghentikannya, lalu tuntaskan promote dari halaman pekerjaan promote itu " +
+	"di panel dengan tombol yang tersedia di sana (\"Teruskan promote\" atau \"Ulangi dari tahap ini\"). Membuka master " +
+	"lama, juga dengan sudo dbpanel agent unlock-master, meninggalkan transaksi yang hanya ada di server ini."
+
+// TestPromoteOwnWritesBackupLockAtStop: a lock the check could not see makes
+// STOP REPLICA fail in the path of a candidate that is the master in fact:
+// its own text, never P733's exits.
+func TestPromoteOwnWritesBackupLockAtStop(t *testing.T) {
+	r, _ := ownTxRigMarked(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}, true)
+	c := newClaimPath(t, r, r.nonce)
+	b := newHeldBackup(t, r.rdb)
+	// Not recorded: the check before the claim cannot see it.
+	execAll(t, r.rdb, "UPDATE performance_schema.setup_instruments SET ENABLED = 'NO' WHERE NAME = 'wait/lock/metadata/sql/mdl'")
+	b.take()
+	d := r.runExpired()
+	want := fmt.Sprintf(strings.Replace(wantStopOwn, ": sambungan id %d (%s)", "%.0d%.0s", 1), 0, "")
+	if d.OK || d.Error != want {
+		t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+	}
+	if c.claims.Load() != 1 {
+		t.Errorf("%d claims", c.claims.Load())
+	}
+	b.release()
+	if d := r.runExpired(); !d.OK {
+		t.Fatalf("promote after the backup = %q", d.Error)
+	}
+}
+
+// TestPromoteEmergencyBackupReadFails: an emergency goes on with a warning
+// when the lock cannot be read, and the last check is made before the last
+// probe of the old master, not between that probe and the opening.
+func TestPromoteEmergencyBackupReadFails(t *testing.T) {
+	r := newPromoteRig(t)
+	r.master.Stop(t)
+	var events []string
+	t.Cleanup(mysql.SetCandidateHolderRead(func(ctx context.Context, db *sql.DB) (uint64, string, bool, error) {
+		events = append(events, "backup read")
+		return failedHolderRead(ctx, db)
+	}))
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		events = append(events, "probe")
+		return errors.New("connection refused")
+	}))
+	var before []string
+	t.Cleanup(mysql.SetPromoteCrash(func(stage string) {
+		if stage == "before-record" {
+			before = slices.Clone(events)
+		}
+	}))
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromoteEmergency))), proto.PromoteEmergency)
+	if n := len(before); n < 2 || before[n-1] != "probe" || !slices.Contains(before, "backup read") {
+		t.Errorf("before the record: %q, want the last probe after the last backup read", before)
+	}
+	if n := countEv(events, "backup read"); n != 2 {
+		t.Errorf("%d backup reads, want 2: %q", n, events)
+	}
+	var said int
+	for _, line := range r.ev.lines() {
+		if strings.HasPrefix(line, wantCandUnseenHead) && strings.Contains(line, "sambungan terputus") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Errorf("warned %d times, want once:\n%s", said, strings.Join(r.ev.lines(), "\n"))
 	}
 }

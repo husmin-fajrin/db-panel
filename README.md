@@ -2505,20 +2505,29 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
 
 Promote, terencana maupun darurat, memeriksa dulu apakah ada backup yang
 memegang kunci backup MySQL di replika yang akan menjadi master (`LOCK
-INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada, atau pemeriksaannya
-gagal, promote dibatalkan sebelum master dikunci; tunggu backup itu selesai,
-atau minta pemiliknya menghentikannya, lalu jalankan promote lagi. Bila
-backup baru mulai sesudah pemeriksaan itu, agent replika menolak sebelum
-tulis dibuka. Hanya bila backup mulai sesudah master lama diklaim, master
-itu tetap baca-saja: tunggu backup selesai lalu tekan **Ulangi dari tahap
-ini**, atau, sesudah memastikan replika itu tidak menjadi master, root
-menjalankan `sudo dbpanel agent unlock-master` di master lama. MySQL replika
-yang tidak mencatat kunci itu (performance_schema mati, atau instrumen
+INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada, atau pada promote
+terencana pemeriksaannya gagal, promote dibatalkan sebelum master dikunci
+(pada promote darurat, pemeriksaan yang gagal hanya memberi peringatan di
+log pekerjaan dan promote dilanjutkan); tunggu backup itu selesai, atau
+minta pemiliknya menghentikannya, lalu jalankan promote lagi. Bila backup
+baru mulai sesudah pemeriksaan itu, agent replika menolak sebelum tulis
+dibuka. Hanya bila backup mulai sesudah master lama diklaim, master itu
+tetap baca-saja: tunggu backup selesai lalu tekan **Ulangi dari tahap ini**,
+atau, sesudah memastikan replika itu tidak menjadi master, root menjalankan
+`sudo dbpanel agent unlock-master` di master lama. MySQL replika yang tidak
+mencatat kunci itu (performance_schema mati, atau instrumen
 wait/lock/metadata/sql/mdl atau consumer global_instrumentation di dalamnya
 mati) tidak bisa diperiksa: promote tetap dilanjutkan dengan peringatan di
 log pekerjaan, jadi pastikan sendiri tidak ada backup yang berjalan di
-replika itu. Bila ternyata ada, promote gagal di `STOP REPLICA` seperti
-backup yang mulai sesudah pemeriksaan.
+replika itu. Bila ternyata ada, agent replika tidak bisa menolaknya sebelum
+waktunya: promote gagal di `STOP REPLICA`, pada promote terencana sesudah
+master lama diklaim, sehingga master lama tetap baca-saja. Jalan keluarnya:
+tunggu backup itu selesai lalu tuntaskan promote dari halaman pekerjaannya
+(**Ulangi dari tahap ini**, atau **Teruskan promote** bila itu yang
+tersedia), atau, sesudah memastikan replika itu tidak menjadi master, root
+menjalankan `sudo dbpanel agent unlock-master` di master lama; bila replika
+itu memuat transaksi sendiri, transaksi itu tidak ikut ke master lama. Pada
+promote darurat, jalankan promote lagi sesudah backup selesai.
 
 Sebelum promote, panel membaca langsung setiap replika lain di topologi
 itu (paling lama 10 detik). Replika lain yang bisa ditulis mungkin sudah
@@ -6719,16 +6728,23 @@ tertulis, sebagai root MySQL di server itu.
 
 Promote, terencana maupun darurat, memeriksa dulu apakah ada backup yang memegang kunci backup MySQL
 di replika yang akan menjadi master (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada,
-atau pemeriksaannya gagal, promote dibatalkan sebelum master dikunci; tunggu backup itu selesai,
-atau minta pemiliknya menghentikannya, lalu jalankan promote lagi. Bila backup baru mulai sesudah
-pemeriksaan itu, agent replika menolak sebelum tulis dibuka. Hanya bila backup mulai sesudah master
-lama diklaim, master itu tetap baca-saja: tunggu backup selesai lalu tekan **Ulangi dari tahap
-ini**, atau, sesudah memastikan replika itu tidak menjadi master, root menjalankan `sudo dbpanel
-agent unlock-master` di master lama. MySQL replika yang tidak mencatat kunci itu (performance_schema
-mati, atau instrumen wait/lock/metadata/sql/mdl atau consumer global_instrumentation di dalamnya
-mati) tidak bisa diperiksa: promote tetap dilanjutkan dengan peringatan di log pekerjaan, jadi
-pastikan sendiri tidak ada backup yang berjalan di replika itu. Bila ternyata ada, promote gagal di
-`STOP REPLICA` seperti backup yang mulai sesudah pemeriksaan.
+atau pada promote terencana pemeriksaannya gagal, promote dibatalkan sebelum master dikunci (pada
+promote darurat, pemeriksaan yang gagal hanya memberi peringatan di log pekerjaan dan promote
+dilanjutkan); tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu jalankan
+promote lagi. Bila backup baru mulai sesudah pemeriksaan itu, agent replika menolak sebelum tulis
+dibuka. Hanya bila backup mulai sesudah master lama diklaim, master itu tetap baca-saja: tunggu
+backup selesai lalu tekan **Ulangi dari tahap ini**, atau, sesudah memastikan replika itu tidak
+menjadi master, root menjalankan `sudo dbpanel agent unlock-master` di master lama. MySQL replika
+yang tidak mencatat kunci itu (performance_schema mati, atau instrumen wait/lock/metadata/sql/mdl
+atau consumer global_instrumentation di dalamnya mati) tidak bisa diperiksa: promote tetap
+dilanjutkan dengan peringatan di log pekerjaan, jadi pastikan sendiri tidak ada backup yang berjalan
+di replika itu. Bila ternyata ada, agent replika tidak bisa menolaknya sebelum waktunya: promote
+gagal di `STOP REPLICA`, pada promote terencana sesudah master lama diklaim, sehingga master lama
+tetap baca-saja. Jalan keluarnya: tunggu backup itu selesai lalu tuntaskan promote dari halaman
+pekerjaannya (**Ulangi dari tahap ini**, atau **Teruskan promote** bila itu yang tersedia), atau,
+sesudah memastikan replika itu tidak menjadi master, root menjalankan `sudo dbpanel agent
+unlock-master` di master lama; bila replika itu memuat transaksi sendiri, transaksi itu tidak ikut
+ke master lama. Pada promote darurat, jalankan promote lagi sesudah backup selesai.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6753,12 +6769,19 @@ pemiliknya menghentikannya, lalu tekan "Ulangi dari tahap ini"; atau, sesudah me
 tidak menjadi master, jalankan sudo dbpanel agent unlock-master di master lama" "STOP REPLICA
 ditolak karena kunci backup MySQL dipegang di server ini: sambungan id `<id>` (`<akun>`); tulis
 belum dibuka. Tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu jalankan
-promote lagi" Peringatan di log pekerjaan bila server tidak mencatat kunci itu, dari panel: "Kunci backup MySQL di
-`<server>`, replika yang akan menjadi master, tidak bisa diperiksa: `<sebab>`. Promote tetap
-dilanjutkan. Pastikan tidak ada backup yang berjalan di sana." dan dari agent replika: "kunci backup
-MySQL di server ini tidak diperiksa: `<sebab>`. Promote tetap dilanjutkan; pastikan tidak ada backup
-yang berjalan di sini". Sebabnya: performance_schema mati, atau instrumen wait/lock/metadata/sql/mdl
-atau consumer global_instrumentation di dalamnya mati.
+promote lagi" Dari agent, bila replika itu sudah memuat transaksi sendiri: "STOP REPLICA ditolak
+karena kunci backup MySQL dipegang di server ini: sambungan id `<id>` (`<akun>`); promote belum
+dituntaskan dan master lama tetap terkunci. Server ini memuat transaksi yang tidak ada di master
+lama. Tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu tuntaskan promote dari
+halaman pekerjaan promote itu di panel dengan tombol yang tersedia di sana ("Teruskan promote" atau
+"Ulangi dari tahap ini"). Membuka master lama, juga dengan sudo dbpanel agent unlock-master,
+meninggalkan transaksi yang hanya ada di server ini." Peringatan di log pekerjaan bila server tidak
+mencatat kunci itu (atau, pada promote darurat, pemeriksaannya gagal), dari panel: "Kunci backup
+MySQL di `<server>`, replika yang akan menjadi master, tidak bisa diperiksa: `<sebab>`. Promote
+tetap dilanjutkan. Pastikan tidak ada backup yang berjalan di sana." dan dari agent replika: "kunci
+backup MySQL di server ini tidak diperiksa: `<sebab>`. Promote tetap dilanjutkan; pastikan tidak ada
+backup yang berjalan di sini". Sebabnya: performance_schema mati, atau instrumen
+wait/lock/metadata/sql/mdl atau consumer global_instrumentation di dalamnya mati.
 
 </details>
 

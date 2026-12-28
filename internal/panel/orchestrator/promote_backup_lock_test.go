@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -47,9 +48,10 @@ func (g *promoteRig) startBackupPromote(t *testing.T, emergency bool) string {
 	return id
 }
 
-// TestPromoteCandidateBackupLock: a candidate that holds the backup lock, or
-// cannot be checked, stops the promote before the master is asked to lock
-// and before anything is sent to the candidate, in both modes.
+// TestPromoteCandidateBackupLock: a candidate that holds the backup lock
+// stops the promote before the master is asked to lock and before anything is
+// sent to the candidate, in both modes; one that cannot be checked stops a
+// planned promote only.
 func TestPromoteCandidateBackupLock(t *testing.T) {
 	held := &proto.BackupLock{Held: true, SessionID: 77, Account: "xtrabackup@localhost"}
 	for _, emergency := range []bool{false, true} {
@@ -81,6 +83,9 @@ func TestPromoteCandidateBackupLock(t *testing.T) {
 			if emergency {
 				name = "emergency " + c.name
 			}
+			if emergency && c.name != "held" {
+				continue
+			}
 			t.Run(name, func(t *testing.T) {
 				g := newPromoteRig(t)
 				c.set(g)
@@ -98,6 +103,47 @@ func TestPromoteCandidateBackupLock(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestPromoteCandidateBackupLockEmergencyReadFails: an emergency promote goes
+// on with a warning when the lock cannot be read.
+func TestPromoteCandidateBackupLockEmergencyReadFails(t *testing.T) {
+	for _, c := range []struct {
+		name, why string
+		set       func(g *promoteRig)
+	}{
+		{"unread", "performance_schema tidak menjawab", func(g *promoteRig) {
+			g.candidateBackup(&proto.BackupLock{Unread: "performance_schema tidak menjawab"})
+		}},
+		// Only the check's own read fails.
+		{"status fails", "MySQL tidak menjawab", func(g *promoteRig) {
+			read := g.c.handlerFor("mysql.status")
+			var failed atomic.Bool
+			g.c.on("mysql.status", func(p json.RawMessage) (any, error) {
+				if _, ok, _ := g.e.st.ActiveJobForTopology(g.topo.ID); ok && failed.CompareAndSwap(false, true) {
+					return nil, errors.New("MySQL tidak menjawab")
+				}
+				return read(p)
+			})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			c.set(g)
+			id := g.startBackupPromote(t, true)
+			g.e.waitJob(id, store.JobSucceeded)
+			var said int
+			for _, line := range strings.Split(g.e.jobLog(id), "\n") {
+				if strings.HasPrefix(line, wantCandBackupUnseenHead) && strings.HasSuffix(line, wantCandBackupUnseenTail) &&
+					strings.Contains(line, c.why) {
+					said++
+				}
+			}
+			if said != 1 {
+				t.Errorf("warned %d times:\n%s", said, g.e.jobLog(id))
+			}
+		})
 	}
 }
 
