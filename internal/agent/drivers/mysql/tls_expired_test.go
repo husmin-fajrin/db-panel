@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -217,6 +218,7 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 	if _, err := db.Exec("SET PERSIST ssl_ca = @@GLOBAL.ssl_ca"); err == nil {
 		t.Fatal("SET PERSIST still works; the test does not block it")
 	}
+	saved := savedSSL(t, db)
 	certPEM, want := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 	r := dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(certPEM, ca, "127.0.0.1"))
 	if r.OK {
@@ -235,6 +237,10 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 	}
 	if r.Error.Unchanged == kept {
 		t.Errorf("unchanged = %v with the new certificate kept = %v", r.Error.Unchanged, kept)
+	}
+	// "Unchanged" is what was seen: MySQL holds the operator's values again.
+	if got := savedSSL(t, db); r.Error.Unchanged && !slices.Equal(got, saved) {
+		t.Errorf("unchanged, but MySQL holds %v, want %v", got, saved)
 	}
 	if strings.Contains(r.Error.Message, proto.PhraseOldCertNotBack) {
 		t.Errorf("error = %s", r.Error.Message)
@@ -426,5 +432,76 @@ func TestTLSSaveStateUnknown(t *testing.T) {
 	fails("no file", inst.Host(), true, false, false)
 	if err := os.WriteFile(cnf, b, 0o640); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// savedSSL are the ssl_* values MySQL holds to write with its next SET
+// PERSIST.
+func savedSSL(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	return amStrings(t, db, "SELECT CONCAT(VARIABLE_NAME, '=', VARIABLE_VALUE) FROM performance_schema.persisted_variables "+
+		"WHERE VARIABLE_NAME IN ('ssl_ca', 'ssl_cert', 'ssl_key') ORDER BY VARIABLE_NAME")
+}
+
+// TestTLSFailedFirstPersistRestored: a SET PERSIST that cannot write its file
+// still leaves the values in MySQL, and the next one of any variable writes
+// them (measured on 8.0.46 and 9.7.4): after the rollback of a first install
+// that would turn TLS off at a restart. They are taken back, and the answer
+// says "unchanged" only when everything is seen to be as before.
+func TestTLSFailedFirstPersistRestored(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	tlsCheckUser(t, db)
+	ca := am2NewCA(t)
+	before := servedNow(t, inst)
+	vars := func() string {
+		return variable(t, db, "ssl_ca") + " " + variable(t, db, "ssl_cert") + " " + variable(t, db, "ssl_key")
+	}
+	wantVars := vars()
+	cnf := filepath.Join(inst.DataDir, "mysqld-auto.cnf")
+	block := cnf + ".backup"
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	install := func() proto.Response {
+		t.Helper()
+		certPEM, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		r := dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(certPEM, ca, "127.0.0.1"))
+		if r.OK {
+			t.Fatal("install succeeded without saving the settings")
+		}
+		if got := savedSSL(t, db); len(got) != 0 {
+			t.Errorf("MySQL still holds %v", got)
+		}
+		if got := vars(); got != wantVars {
+			t.Errorf("ssl_* = %s, want %s", got, wantVars)
+		}
+		return r
+	}
+	if r := install(); !r.Error.Unchanged || strings.Contains(r.Error.Message, "belum terbukti kembali") {
+		t.Errorf("restored = %+v", r.Error)
+	}
+
+	// A file that cannot be read: the values are taken back all the same,
+	// but the disk is not seen to be as before.
+	if err := os.WriteFile(cnf, []byte("{"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if r := install(); r.Error.Unchanged || !strings.Contains(r.Error.Message, "belum terbukti kembali seperti semula") ||
+		!strings.Contains(r.Error.Message, "tekan Ulangi") {
+		t.Errorf("unverifiable = %+v", r.Error)
+	}
+	if err := os.Remove(cnf); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the next SET PERSIST writes, and what a restart then serves.
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, db, "SET PERSIST max_connections = 99")
+	restartTLS(t, inst, db)
+	if got := servedNow(t, inst); got != before {
+		t.Errorf("after a restart MySQL serves %s, want %s", got, before)
 	}
 }

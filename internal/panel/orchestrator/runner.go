@@ -2514,6 +2514,9 @@ type jobRun struct {
 	// lastNotSent: the last call never left the panel (the agent had no
 	// live connection), so the agent did nothing.
 	lastNotSent bool
+	// lastRaw: the last call's error as the hub gave it, before it was put
+	// in the panel's words.
+	lastRaw error
 	// startRefused: the last runAgentJob's start call was refused by the
 	// agent itself (lastRefused of that call).
 	startRefused bool
@@ -2953,6 +2956,7 @@ func (jr *jobRun) callWithin(ctx context.Context, d time.Duration, serverID int6
 	}
 	jr.lastRefused = err != nil && promoteStartRefused(err)
 	jr.lastNotSent = err != nil && hub.NotSent(err)
+	jr.lastRaw = err
 	if errors.Is(err, &proto.Error{Code: proto.CodeNeedsLocalApproval}) && cmd != "mysql.releaseRole" {
 		if jr.endsApprovalOnFailure(serverID) {
 			// The failure ends root's approval and its request

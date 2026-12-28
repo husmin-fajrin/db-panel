@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -509,6 +510,117 @@ func setTLSVars(ctx context.Context, db *sql.DB, scope string, v tlsVars) error 
 	return nil
 }
 
+// textTLSSettingsNotRestored is P897, the agent's words before an install's
+// failure after which the saved certificate settings are not seen to be as
+// they were: what could not be shown.
+const textTLSSettingsNotRestored = "pengaturan sertifikat yang disimpan MySQL belum terbukti kembali seperti semula (%s), " +
+	"jadi MySQL yang dimulai ulang bisa memakai pengaturan sertifikat yang lain, atau menyala tanpa TLS; " +
+	"pemasangan yang berhasil membetulkannya (tekan Ulangi)"
+
+// tlsNames are the settings an install sets.
+var tlsNames = []string{"ssl_ca", "ssl_cert", "ssl_key"}
+
+// tlsSettings are what a failed install has to leave as it found it.
+type tlsSettings struct {
+	global tlsVars
+	// held are the values MySQL holds to write with its next SET PERSIST
+	// (persisted_variables), which a SET PERSIST that could not write its
+	// file changes all the same.
+	held    map[string]string
+	heldErr error
+	// stored are those in mysqld-auto.cnf.
+	stored    map[string]string
+	storedErr error
+}
+
+func readTLSSettings(ctx context.Context, db *sql.DB, global tlsVars) tlsSettings {
+	s := tlsSettings{global: global}
+	s.held, s.heldErr = readHeldTLS(ctx, db)
+	s.stored, s.storedErr = readStoredTLS(ctx, db)
+	return s
+}
+
+// readHeldTLS are the ssl_* rows of persisted_variables. With
+// performance_schema off the table is empty whatever MySQL holds.
+func readHeldTLS(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	var on bool
+	if err := db.QueryRowContext(ctx, "SELECT @@GLOBAL.performance_schema").Scan(&on); err != nil {
+		return nil, fmt.Errorf("baca performance_schema: %w", err)
+	}
+	if !on {
+		return nil, errors.New("performance_schema mati")
+	}
+	rows, err := db.QueryContext(ctx, "SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.persisted_variables "+
+		"WHERE VARIABLE_NAME IN ('ssl_ca', 'ssl_cert', 'ssl_key')")
+	if err != nil {
+		return nil, fmt.Errorf("baca persisted_variables: %w", err)
+	}
+	defer rows.Close()
+	held := map[string]string{}
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&name, &value); err != nil {
+			return nil, fmt.Errorf("baca persisted_variables: %w", err)
+		}
+		held[strings.ToLower(name)] = value
+	}
+	return held, rows.Err()
+}
+
+// restoreTLSSettings takes back what a SET PERSIST of the install left, and
+// sets the GLOBAL values of before again. An error says what is not seen to
+// be as before. The statements' own errors are not the answer (measured on
+// 8.0.46 and 9.7.4): a SET PERSIST that cannot write its file fails and
+// still changes what MySQL holds, and a RESET PERSIST then succeeds without
+// touching the file. Only what is read afterwards counts.
+func restoreTLSSettings(ctx context.Context, db *sql.DB, before tlsSettings) error {
+	if before.heldErr != nil {
+		return before.heldErr
+	}
+	now, err := readHeldTLS(ctx, db)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, name := range tlsNames {
+		want, had := before.held[name]
+		got, has := now[name]
+		switch {
+		case had == has && want == got:
+			continue
+		case had:
+			db.ExecContext(ctx, "SET PERSIST "+name+" = ?", want)
+		default:
+			db.ExecContext(ctx, "RESET PERSIST IF EXISTS "+name)
+		}
+		changed = true
+	}
+	if changed {
+		// SET PERSIST set the GLOBAL value too.
+		if err := setTLSVars(ctx, db, "GLOBAL", before.global); err != nil {
+			return err
+		}
+	}
+	after := readTLSSettings(ctx, db, before.global)
+	switch global, err := readTLSVars(ctx, db); {
+	case err != nil:
+		return err
+	case global != before.global:
+		return errors.New("nilai ssl_ca, ssl_cert atau ssl_key yang berlaku berbeda")
+	case after.heldErr != nil:
+		return after.heldErr
+	case !maps.Equal(after.held, before.held):
+		return errors.New("nilai yang dipegang MySQL berbeda")
+	case before.storedErr != nil:
+		return before.storedErr
+	case after.storedErr != nil:
+		return after.storedErr
+	case !maps.Equal(after.stored, before.stored):
+		return errors.New("isi mysqld-auto.cnf berbeda")
+	}
+	return nil
+}
+
 // rotation is the renames of one install, undone in reverse on failure.
 type rotation struct {
 	d    *tlsFiles
@@ -572,27 +684,37 @@ var errMySQLUnasked = errors.New("MySQL tidak menjawab")
 // that could not write the file it shows the value all the same (measured
 // on both).
 func tlsSaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
+	stored, err := readStoredTLS(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	want := installedVars(l)
+	return stored["ssl_ca"] == want.ca.String && stored["ssl_cert"] == want.cert.String && stored["ssl_key"] == want.key.String, nil
+}
+
+// readStoredTLS are the ssl_* settings mysqld-auto.cnf holds, by name.
+func readStoredTLS(ctx context.Context, db *sql.DB) (map[string]string, error) {
 	var datadir string
 	if err := db.QueryRowContext(ctx, "SELECT @@global.datadir").Scan(&datadir); err != nil {
-		return false, fmt.Errorf("%w: baca datadir: %w", errMySQLUnasked, err)
+		return nil, fmt.Errorf("%w: baca datadir: %w", errMySQLUnasked, err)
 	}
 	if datadir == "" {
-		return false, errors.New("datadir MySQL kosong")
+		return nil, errors.New("datadir MySQL kosong")
 	}
 	path := filepath.Join(datadir, autoCnfFile)
 	b, err := readTail(path, autoCnfMax+1)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
+		return map[string]string{}, nil
 	case err != nil:
-		return false, fmt.Errorf("baca %s: %w", path, err)
+		return nil, fmt.Errorf("baca %s: %w", path, err)
 	case len(b) > autoCnfMax:
-		return false, fmt.Errorf("baca %s: lebih dari %d byte", path, autoCnfMax)
+		return nil, fmt.Errorf("baca %s: lebih dari %d byte", path, autoCnfMax)
 	}
 	// Sections of stored variables, by name; "Version" is not one.
 	var file map[string]json.RawMessage
 	if err := json.Unmarshal(b, &file); err != nil {
-		return false, fmt.Errorf("baca %s: %w", path, err)
+		return nil, fmt.Errorf("baca %s: %w", path, err)
 	}
 	stored := map[string]string{}
 	for _, raw := range file {
@@ -607,13 +729,12 @@ func tlsSaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 			}
 			var v autoCnfVar
 			if err := json.Unmarshal(r, &v); err != nil {
-				return false, fmt.Errorf("baca %s di %s: %w", name, path, err)
+				return nil, fmt.Errorf("baca %s di %s: %w", name, path, err)
 			}
 			stored[name] = v.Value
 		}
 	}
-	want := installedVars(l)
-	return stored["ssl_ca"] == want.ca.String && stored["ssl_cert"] == want.cert.String && stored["ssl_key"] == want.key.String, nil
+	return stored, nil
 }
 
 // tlsUnsaved reports whether MySQL behind db is set to the panel's files
@@ -809,6 +930,8 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 		d.root.Remove(tlsCertFile + tlsNew)
 		return res, err
 	}
+	// Read before anything changes, for the rollback.
+	before := readTLSSettings(ctx, db, old)
 	rot := &rotation{d: d}
 	names := []string{tlsCertFile, tlsCAFile}
 	if keyName != tlsKeyFile {
@@ -842,7 +965,7 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 		return setTLSVars(ctx, db, "PERSIST", installed)
 	}()
 	if err != nil {
-		return res, rollbackTLS(context.WithoutCancel(ctx), db, l, rot, old, installed, loaded, err)
+		return res, rollbackTLS(context.WithoutCancel(ctx), db, l, rot, before, installed, loaded, err)
 	}
 	// The certificate and CA are in place; nothing is left to undo. The
 	// serial reported is the one MySQL was seen serving (SEC-63c), which
@@ -928,7 +1051,8 @@ func (e certMovedError) Unwrap() error { return e.err }
 // again after the new one (loaded) took its place, undoing the files would
 // only make the next restart change the certificate MySQL serves: the new
 // one is put back instead (keepNewTLS).
-func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, installed tlsVars, loaded bool, cause error) error {
+func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, before tlsSettings, installed tlsVars, loaded bool, cause error) error {
+	old := before.global
 	defer func() {
 		for _, name := range []string{tlsCertFile + tlsNew, tlsCAFile + tlsNew} {
 			rot.d.root.Remove(name) // the key stays for another try
@@ -957,6 +1081,15 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, 
 			problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
 		}
 	}
+	// The saved settings, also when something above failed.
+	notRestored := restoreTLSSettings(ctx, db, before)
+	said := func(err error) error {
+		if notRestored == nil {
+			return err
+		}
+		// The state first: the message may be cut at its end.
+		return certMovedError{fmt.Errorf(textTLSSettingsNotRestored+". %w", notRestored.Error(), err)}
+	}
 	if len(problems) > 0 {
 		return certMovedError{fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
 			cause, strings.Join(problems, "; "))}
@@ -964,9 +1097,9 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, 
 	if unsaved, err := tlsUnsaved(ctx, db, l); unsaved || err != nil {
 		// What is back may be the certificate an earlier attempt kept:
 		// withUnsavedTLS says what is known, and it is not "the old one".
-		return fmt.Errorf("pasang sertifikat MySQL gagal: %w", cause)
+		return said(fmt.Errorf("pasang sertifikat MySQL gagal: %w", cause))
 	}
-	return fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause)
+	return said(fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause))
 }
 
 // keepNewTLS puts the new certificate's files and settings back, loads them

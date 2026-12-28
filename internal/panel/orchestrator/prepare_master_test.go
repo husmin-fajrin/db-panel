@@ -1308,3 +1308,37 @@ func TestCertMarkNeedsAPositiveAnswer(t *testing.T) {
 		})
 	}
 }
+
+// dropAfterIssue is the MySQL CA with an agent that drops once the panel has
+// its request: the install is never sent.
+type dropAfterIssue struct {
+	MySQLCA
+	drop func()
+}
+
+func (c dropAfterIssue) IssueMySQLCert(csr []byte, serverID int64, hosts []string) ([]byte, string, time.Time, error) {
+	defer c.drop()
+	return c.MySQLCA.IssueMySQLCert(csr, serverID, hosts)
+}
+
+// TestCertInstallNeverSent: an install that never left the panel is not one
+// whose outcome is unknown: no mark stays, and the job says nothing changed.
+func TestCertInstallNeverSent(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	e.r.d.MySQLCA = dropAfterIssue{MySQLCA: e.r.d.MySQLCA, drop: fa.detach}
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	if n := fa.count("mysql.tlsInstall"); n != 0 {
+		t.Fatalf("install reached the agent %d times", n)
+	}
+	wantContains(t, j.Error, "Data dan sertifikat lama tidak berubah.")
+	v, err := e.st.GetSetting("mysql_cert_unproven:" + strconv.FormatInt(fa.id, 10))
+	if err != nil || v != "" {
+		t.Errorf("mark = %q, %v; want cleared", v, err)
+	}
+}

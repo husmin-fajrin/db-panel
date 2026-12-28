@@ -252,10 +252,11 @@ func (jr *jobRun) tlsInstall(ctx context.Context, serverID int64) (outcome, erro
 		return outcome{}, err
 	}
 	var res proto.TLSInstallResult
+	jr.lastRaw = nil
 	if err := jr.tlsCall(ctx, serverID, "mysql.tlsInstall", proto.TLSInstallParams{
 		CertPEM: jr.st.TLSCert, CAPEM: string(jr.r.d.MySQLCA.CAPEM()), VerifyHost: srv.Address,
 	}, &res); err != nil {
-		jr.r.certInstallFailed(serverID, unproven, err)
+		jr.r.certInstallFailed(serverID, unproven, jr.lastRaw)
 		if !jr.lastRefused && !jr.lastNotSent {
 			return outcome{}, certUnsureError{err}
 		}
