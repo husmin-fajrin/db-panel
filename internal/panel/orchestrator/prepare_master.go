@@ -69,6 +69,15 @@ const (
 	textCertUnchanged = "Data dan sertifikat lama tidak berubah."
 	// textCertNotBack is P530's third sentence when the rollback failed too.
 	textCertNotBack = "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu."
+	// textCertNewKept is P830, the third sentence when MySQL would not load
+	// the previous certificate again and stays on the new one.
+	textCertNewKept = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
+		"sertifikat baru, yang belum tercatat di panel."
+	// textCertNewUnsaved is P831, P830 when the new one's settings are not
+	// persisted either.
+	textCertNewUnsaved = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
+		"sertifikat baru, yang belum tercatat di panel. Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server " +
+		"itu sebelum Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
 	// textClientCert is P532, after the agent's words naming the accounts.
 	textClientCert = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu " +
 		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
@@ -147,8 +156,13 @@ func (jr *jobRun) masterCertError(cause error) error {
 	if jr.readyMaster() {
 		format, third = textReadyMasterCertFailed, textReadyCertUnchanged
 	}
-	if strings.Contains(said, proto.PhraseOldCertNotBack) {
+	switch {
+	case strings.Contains(said, proto.PhraseOldCertNotBack):
 		third = textCertNotBack
+	case strings.Contains(said, proto.PhraseNewCertUnsaved):
+		third = textCertNewUnsaved
+	case strings.Contains(said, proto.PhraseNewCertKept):
+		third = textCertNewKept
 	}
 	return stepError(fmt.Sprintf(format, name, fitCause(cause, format, name, "", third), third))
 }

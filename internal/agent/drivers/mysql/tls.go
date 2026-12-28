@@ -633,7 +633,8 @@ func checkInstalledTLS(ctx context.Context, h Host, creds CredentialStore, verif
 // certificate, verified against the CA for in.verifyHost, before the
 // settings are persisted. Any failure after the files moved puts the
 // previous files and settings back and reloads them, so MySQL keeps
-// serving what it served before.
+// serving what it served before; see rollbackTLS for a previous
+// certificate MySQL will not load again.
 //
 // The check connection goes over the socket (TLS works there too, and no
 // account's host part or bind_address gets in the way) with the stored
@@ -692,6 +693,9 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 	}
 
 	var served string
+	// loaded: the reload of the new certificate may have taken effect. An
+	// error MySQL answered the statement with means it did not.
+	loaded := false
 	err = func() error {
 		for _, name := range names {
 			if err := rot.swap(name); err != nil {
@@ -702,8 +706,11 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 			return err
 		}
 		if _, err := db.ExecContext(ctx, "ALTER INSTANCE RELOAD TLS"); err != nil {
+			var refused *drv.MySQLError
+			loaded = !errors.As(err, &refused)
 			return fmt.Errorf("MySQL menolak memuat sertifikat baru (ALTER INSTANCE RELOAD TLS): %w", err)
 		}
+		loaded = true
 		serial, err := checkServedCert(ctx, l, creds, in)
 		if err != nil {
 			return err
@@ -712,7 +719,7 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 		return setTLSVars(ctx, db, "PERSIST", installed)
 	}()
 	if err != nil {
-		return res, rollbackTLS(context.WithoutCancel(ctx), db, rot, old, err)
+		return res, rollbackTLS(context.WithoutCancel(ctx), db, rot, old, installed, loaded, err)
 	}
 	// The certificate and CA are in place; nothing is left to undo. The
 	// serial reported is the one MySQL was seen serving (SEC-63c), which
@@ -780,27 +787,82 @@ func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newC
 		strings.Join(names, ", "), old.ca.String)}
 }
 
+// errTLSRefused is MySQL's answer to ALTER INSTANCE RELOAD TLS for
+// certificate files it will not load: 9.x for an expired or not yet valid
+// certificate, which 8.0 loads.
+const errTLSRefused = 3888
+
 // rollbackTLS undoes a failed install: the files, the settings, and the
-// loaded certificate. cause is the install's error; the result says
-// whether MySQL is back on its previous certificate.
-func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old tlsVars, cause error) error {
-	var problems []string
-	if err := rot.undo(); err != nil {
-		problems = append(problems, "kembalikan berkas: "+err.Error())
+// loaded certificate. cause is the install's error; the result says which
+// certificate MySQL is on. When MySQL refuses to load the previous one
+// again after the new one (loaded) took its place, undoing the files would
+// only make the next restart change the certificate MySQL serves: the new
+// one is put back instead (keepNewTLS).
+func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old, installed tlsVars, loaded bool, cause error) error {
+	defer func() {
+		for _, name := range []string{tlsCertFile + tlsNew, tlsCAFile + tlsNew} {
+			rot.d.root.Remove(name) // the key stays for another try
+		}
+	}()
+	swapped := make([]string, 0, len(rot.done))
+	for _, r := range rot.done {
+		swapped = append(swapped, r.name)
 	}
-	for _, name := range []string{tlsCertFile + tlsNew, tlsCAFile + tlsNew} {
-		rot.d.root.Remove(name) // the key stays for another try
+	var problems []string
+	undone := true
+	if err := rot.undo(); err != nil {
+		undone = false
+		problems = append(problems, "kembalikan berkas: "+err.Error())
 	}
 	if err := setTLSVars(ctx, db, "GLOBAL", old); err != nil {
 		problems = append(problems, err.Error())
 	} else if _, err := db.ExecContext(ctx, "ALTER INSTANCE RELOAD TLS"); err != nil {
-		problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
+		var refused *drv.MySQLError
+		switch {
+		case !loaded:
+			// MySQL never let the previous certificate go.
+		case undone && errors.As(err, &refused) && refused.Number == errTLSRefused:
+			return keepNewTLS(ctx, db, rot, swapped, old, installed, cause, err)
+		default:
+			problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
+		}
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
 			cause, strings.Join(problems, "; "))
 	}
 	return fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause)
+}
+
+// keepNewTLS puts the new certificate's files and settings back, loads them
+// and persists them, after MySQL refused (refusal) to load the previous
+// ones. What MySQL serves, the files and the persisted settings then agree.
+// When the settings cannot be persisted and were not already these paths, a
+// restart would still use the previous ones: the result says so.
+func keepNewTLS(ctx context.Context, db *sql.DB, rot *rotation, swapped []string, old, installed tlsVars, cause, refusal error) error {
+	fail := func(err error) error {
+		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%v; %w), periksa TLS MySQL di server ini",
+			cause, refusal, err)
+	}
+	for _, name := range swapped {
+		if err := rot.swap(name); err != nil {
+			return fail(err)
+		}
+	}
+	if err := setTLSVars(ctx, db, "GLOBAL", installed); err != nil {
+		return fail(err)
+	}
+	if _, err := db.ExecContext(ctx, "ALTER INSTANCE RELOAD TLS"); err != nil {
+		return fail(err)
+	}
+	// The state comes first: the message may be cut at its end.
+	unsaved := ""
+	if err := setTLSVars(ctx, db, "PERSIST", installed); err != nil && old != installed {
+		unsaved = fmt.Sprintf("Pengaturannya belum tersimpan (%v), jadi "+proto.PhraseNewCertUnsaved+". ", err)
+	}
+	return fmt.Errorf("pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi "+
+		proto.PhraseNewCertKept+" dan berkasnya dibiarkan terpasang. %sSebab: %w (memuat sertifikat lama: %v)",
+		unsaved, cause, refusal)
 }
 
 // matchServedCert checks the certificate MySQL served (peer, leaf first)

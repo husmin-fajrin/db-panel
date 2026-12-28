@@ -207,11 +207,19 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 		return "Sertifikat MySQL tidak bisa dipasang di master db-master. Sebab: " + cause + ". " + third +
 			" Perbaiki sebabnya, lalu tekan Ulangi."
 	}
+	newKept := "pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi " + proto.PhraseNewCertKept + ". Sebab: x"
+	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
+	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
+		"sertifikat baru, yang belum tercatat di panel."
+	const unsavedThird = keptThird + " Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server itu sebelum " +
+		"Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
 	for name, c := range map[string]struct{ agent, want string }{
 		"refused": {rolledBack, want(label+rolledBack,
 			"Data dan sertifikat lama tidak berubah, dan master tetap dipakai seperti sebelumnya.")},
 		"rollback failed": {notBack, want(label+notBack,
 			"Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.")},
+		"new certificate kept":    {newKept, want(label+newKept, keptThird)},
+		"new certificate unsaved": {unsaved, want(label+unsaved, unsavedThird)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -851,6 +859,12 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 	longRefusal := "akun " + strings.Repeat("pengguna@10.0.0.9, ", 80) + "x " + proto.PhraseClientCertAccounts
 	rolledBack := "pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: MySQL menolak"
 	notBack := "pasang sertifikat MySQL gagal: MySQL menolak; " + proto.PhraseOldCertNotBack + " (kembalikan berkas: x)"
+	newKept := "pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi " + proto.PhraseNewCertKept + ". Sebab: x"
+	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
+	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
+		"sertifikat baru, yang belum tercatat di panel."
+	const unsavedThird = keptThird + " Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server itu sebelum " +
+		"Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
 	for name, c := range map[string]struct {
 		script func(fa *fakeAgent)
 		check  func(t *testing.T, got string)
@@ -858,6 +872,10 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 		"refused": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", rolledBack+".") }, exactly(wantP530(label+rolledBack, kept))},
 		"rollback failed": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", notBack) },
 			exactly(wantP530(label+notBack, "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu."))},
+		"new certificate kept": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", newKept) },
+			exactly(wantP530(label+newKept, keptThird))},
+		"new certificate unsaved": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", unsaved) },
+			exactly(wantP530(label+unsaved, unsavedThird))},
 		"client certificates": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", refusal) }, exactly(label + refusal + ". " + wantP532)},
 		"many accounts": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", longRefusal) },
 			func(t *testing.T, got string) { wantContains(t, got, "pengguna@10.0.0.9", wantP532) }},

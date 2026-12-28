@@ -873,7 +873,7 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/prepare_master.go": {"textMasterCertFailed", "textCertNotBack", "textReadyMasterCertFailed",
 		"textReadyCertUnchanged", "textPrepareOldAgent", "textPrepareAgain", "textClientCert", "textMasterCertUnproven",
 		"textMasterCertUnsure", "textServedOtherSerial", "textMasterCertNotRecorded",
-		"textCertUnchanged", "textLegacyAccount"},
+		"textCertUnchanged", "textLegacyAccount", "textCertNewKept", "textCertNewUnsaved"},
 	"../../agent/drivers/mysql/promote_marker_rules.go": {"textMarkerOther", "textMarkerAbsent", "textMarkerAbsentLast", "textNonceUsedLast",
 		"textBootChangedLast", "textUsedListUnreadLast", "textRekeyRecordChanged", "textMarkerChanged", "textMarkerUnreadFirst",
 		"textMarkerUnreadLast", "textNonceUsed", "textBootChanged", "textMarkerNobody", "textUsedListUnread", "textMasterInFactMarker",

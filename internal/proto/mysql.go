@@ -503,10 +503,14 @@ type TLSInstallParams struct {
 // PhraseOldCertNotBack is in the failure of a mysql.tlsInstall whose
 // rollback to the previous certificate failed too, and
 // PhraseClientCertAccounts in its refusal of a server whose accounts log in
-// with client certificates.
+// with client certificates. PhraseNewCertKept is in the failure of an install
+// after which MySQL stays on the new certificate (it will not load the previous
+// one), and PhraseNewCertUnsaved when that is not persisted either.
 const (
 	PhraseOldCertNotBack     = "pengembalian ke sertifikat lama juga gagal"
 	PhraseClientCertAccounts = "memakai sertifikat klien yang diperiksa MySQL"
+	PhraseNewCertKept        = "MySQL tetap memakai sertifikat baru"
+	PhraseNewCertUnsaved     = "memulai ulang MySQL sebelum pemasangan berhasil bisa membuatnya memakai sertifikat lama lagi"
 )
 
 // TLSInstallResult is the answer to mysql.tlsInstall.
