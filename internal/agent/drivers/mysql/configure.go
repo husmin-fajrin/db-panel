@@ -635,7 +635,7 @@ func writeValidConfigLocked(ctx context.Context, h Host, content string) (string
 	written, err := h.WriteConfig(content)
 	// A content that is in place but not yet durable is validated like any
 	// other before the error is returned.
-	if err != nil && (written == "" || !errors.Is(err, errUnsynced)) {
+	if err != nil && (written == "" || !errors.Is(err, ErrUnsynced)) {
 		return "", err
 	}
 	if verr := h.ValidateConfig(ctx); verr != nil {

@@ -1113,7 +1113,7 @@ func (g *liftGate) setPutBackPending(kind liftKind, at time.Time) error {
 	}
 	// The record is only as durable as the lock file's own name.
 	if err := syncDirFn(filepath.Dir(g.path)); err != nil {
-		return fmt.Errorf("%s: %w: %w", g.path, errUnsynced, err)
+		return fmt.Errorf("%s: %w: %w", g.path, ErrUnsynced, err)
 	}
 	return nil
 }

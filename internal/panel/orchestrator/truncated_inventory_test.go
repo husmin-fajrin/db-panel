@@ -2,33 +2,36 @@ package orchestrator
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// wantTooMany checks that job id failed with P756 about server and that
-// replica r was sent nothing that drops or copies.
-func wantTooMany(t *testing.T, e *env, id, server string, r *fakeAgent) {
+// bigMaster stores the panel's cut copy of the master's list and scripts
+// the master's own answer: maxInventoryDBs names and, past the cut, "zzz".
+func bigMaster(t *testing.T, e *env, m *fakeAgent) {
 	t.Helper()
-	j, _ := e.waitJob(id, store.JobFailed)
-	want := fmt.Sprintf("database di %s lebih dari %d, lebih banyak daripada yang bisa didaftar panel", server, maxInventoryDBs)
-	if !strings.Contains(j.Error, want) || !strings.Contains(j.Error, "administrator MySQL") {
-		t.Fatalf("job error = %q, want %q", j.Error, want)
+	inv, err := e.st.GetInventory(m.id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantNoDrop(t, r, 0)
-	if n := r.count("mysql.configureReplication"); n != 0 {
-		t.Fatalf("replica got configureReplication: %v", r.cmds(0))
+	full := manyDatabases(maxInventoryDBs, "zzz")
+	for i := range full {
+		full[i].Bytes = 2
 	}
+	inv.Databases = full[:maxInventoryDBs]
+	if err := e.st.SetInventory(inv); err != nil {
+		t.Fatal(err)
+	}
+	m.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"},
+		Databases: full})
 }
 
-// TestCreateReplicaRefusesTruncatedLeftoverList (R-130): a target whose
-// database list is cut cannot say which databases are leftovers; the job
-// stops instead of asking to approve a partial list.
-func TestCreateReplicaRefusesTruncatedLeftoverList(t *testing.T) {
+// TestCreateReplicaListsLeftoversPastTheCut (R-130): the leftovers are
+// worked out from the target's whole list, also names past the panel's cut.
+func TestCreateReplicaListsLeftoversPastTheCut(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
 	r := e.replicaAgent("replica1", "dump")
@@ -40,57 +43,41 @@ func TestCreateReplicaRefusesTruncatedLeftoverList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTooMany(t, e, id, "server tujuan (replica1)", r)
-}
-
-// TestCreateReplicaRefusesTruncatedMasterList (R-130): the stored master
-// list is full and the master's own answer is longer: the job stops before
-// the target is touched.
-func TestCreateReplicaRefusesTruncatedMasterList(t *testing.T) {
-	e := newEnv(t)
-	m, _ := e.readyMaster("db-master")
-	inv, err := e.st.GetInventory(m.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inv.Databases = manyDatabases(maxInventoryDBs)
-	if err := e.st.SetInventory(inv); err != nil {
-		t.Fatal(err)
-	}
-	m.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"},
-		Databases: manyDatabases(maxInventoryDBs, "zzz")})
-	r := e.replicaAgent("replica1", "dump")
-
-	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantTooMany(t, e, id, "server master (db-master)", r)
-	if n := r.count("mysql.preflight"); n != 0 {
-		t.Fatalf("replica preflighted: %v", r.cmds(0))
+	e.waitJob(id, store.JobWaiting)
+	if got := e.jobState(id).WaitList; !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("wait list = %v, want [a b]", got)
 	}
 }
 
-// TestCreateReplicaAcceptsFullButCompleteMasterList: exactly as many
-// databases as the panel keeps is not a cut list.
-func TestCreateReplicaAcceptsFullButCompleteMasterList(t *testing.T) {
-	e := newEnv(t)
-	m, _ := e.readyMaster("db-master")
-	inv, err := e.st.GetInventory(m.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inv.Databases = manyDatabases(maxInventoryDBs)
-	if err := e.st.SetInventory(inv); err != nil {
-		t.Fatal(err)
-	}
-	m.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"},
-		Databases: manyDatabases(maxInventoryDBs)})
-	r := e.replicaAgent("replica1", "dump")
+// TestCreateReplicaOfBigMaster (R-130): a master with more databases than
+// the panel keeps is copied onto an empty target; the agent is told all of
+// them and their whole size, whether all or some are selected.
+func TestCreateReplicaOfBigMaster(t *testing.T) {
+	for name, selected := range map[string][]string{"all": nil, "selected": {"db0001"}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			m, _ := e.readyMaster("db-master")
+			bigMaster(t, e, m)
+			r := e.replicaAgent("replica1", "dump")
 
-	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
-	if err != nil {
-		t.Fatal(err)
+			id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+				MasterServerID: m.id, TargetServerID: r.id, Databases: selected})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.waitJob(id, store.JobSucceeded)
+			var pre proto.PreflightParams
+			r.params("mysql.preflight", &pre)
+			// readyMaster may have left names of its own in the stored list;
+			// the master's answer replaces them.
+			bytes := uint64(2 * (maxInventoryDBs + 1))
+			if selected != nil {
+				bytes = 2
+			}
+			if len(pre.PeerDatabases) != maxInventoryDBs+1 || !slices.Contains(pre.PeerDatabases, "zzz") || pre.PeerDataBytes != bytes {
+				t.Fatalf("preflight: %d peer databases, %d bytes; want %d and %d",
+					len(pre.PeerDatabases), pre.PeerDataBytes, maxInventoryDBs+1, bytes)
+			}
+		})
 	}
-	e.waitJob(id, store.JobSucceeded)
 }

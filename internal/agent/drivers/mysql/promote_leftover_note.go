@@ -254,7 +254,7 @@ func (p *Pins) ClearLeftoverNote(shown LeftoverNote) error {
 		}
 	}
 	if len(left) > 0 {
-		if err := writePin(p.path(LeftoverNoteFile), strings.Join(left, "\n")); err != nil {
+		if err := writePin(p.path(LeftoverNoteFile), strings.Join(left, "\n")); err != nil && !errors.Is(err, ErrUnsynced) {
 			return err
 		}
 		return fmt.Errorf("kandidat dengan server_uuid %s dicatat sesudah pertanyaan tadi dan tetap di catatan", strings.Join(left, ", "))

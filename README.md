@@ -726,11 +726,6 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
   Tahap **Verifikasi** menunggu paling lama 1 menit sampai sambungan itu
   terbukti; bila tidak, replikasi dihentikan dan pekerjaan gagal.
 
-**Server dengan lebih dari 5000 database.** Panel hanya bisa mendaftar 5000
-database per server. Bila master atau server tujuan punya lebih dari itu,
-pekerjaan buat replika, bangun ulang dan resync berhenti dengan pesan:
-"database di <server> lebih dari 5000, lebih banyak daripada yang bisa didaftar panel; pekerjaan dihentikan pada langkah ini, tanpa membuang atau menyalin database. Minta administrator MySQL mengurangi database yang tidak diperlukan di server itu sampai paling banyak 5000, lalu ulangi pekerjaan ini. Bila tidak bisa dikurangi, replika untuk server ini harus disiapkan di luar panel".
-
 ### Sertifikat MySQL
 
 Panel punya penerbit sertifikat sendiri untuk MySQL (CA MySQL,
@@ -1274,6 +1269,22 @@ sesudah MySQL di-restart." `unlock-master` dari agent 0.2.0 atau lebih lama
 hanya menghapus `super_read_only` yang tersimpan; `read_only` yang tersimpan
 tetap menyala lagi saat MySQL restart (lihat "Memakai lagi server yang
 dihapus saat masih dikarantina").
+
+**Disk yang gagal menyimpan.** Bila berkas kunci baru tidak bisa dipastikan
+tersimpan ke disk, berkas itu dihapus lagi dan master tidak dikunci. Bila
+penghapusannya juga gagal, kuncinya tetap berlaku: "kunci promosi berlaku,
+tetapi belum tentu tersimpan ke disk dan berkasnya tidak bisa dihapus lagi
+(<sebab>): selama berkas itu ada agent menjaga master ini terkunci, dan kunci
+itu bisa hilang bila listrik padam. Periksa disk server ini; untuk membuka
+jalankan: sudo dbpanel agent unlock-master". Bila `unlock-master` sudah
+menghapus berkas kunci tetapi penghapusannya belum tersimpan, ia tetap
+menyelesaikan langkah sisanya, lalu menulis "Berkas kunci promosi sudah
+dihapus, tetapi penghapusan itu belum tentu tersimpan ke disk (<sebab>): bila
+listrik padam, berkas itu bisa muncul lagi dan mengunci server ini lagi.
+Periksa disk server ini; bila itu terjadi, jalankan lagi: sudo dbpanel agent
+unlock-master". Di akhir promote, keadaan yang sama ditulis "server ini sudah
+master, tetapi penghapusan kunci atau pin lama belum tentu tersimpan ke disk
+(periksa disk server ini): <sebab>".
 
 Di bawah kunci promote sebuah kandidat (bukan kunci `lock-master`),
 `unlock-master` bertanya dulu: "Server ini dikunci untuk promote kandidat

@@ -1277,6 +1277,10 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	if warnErr != nil {
 		fmt.Fprintf(stderr, "Perhatian: %v\n", warnErr)
 	}
+	if stands := (*mysql.LockStandsUnsyncedError)(nil); errors.As(wErr, &stands) {
+		fmt.Fprintf(stderr, "MySQL sudah read-only, dan %v\n", stands)
+		return 1
+	}
 	if wErr != nil {
 		// Also a note or an armed entry that appeared between the two holds
 		// (P465, P471, P476): MySQL is read-only by now, which the refusal
@@ -1530,7 +1534,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	// mysql.OpenWrites, as every other unlock: both flags OFF and
 	// persisted, on the sign's session when the sign is held. On a failure
 	// the lock file stays.
-	var clearErr, flagsErr, markErr error
+	var clearErr, flagsErr, markErr, unsynced error
 	var ro, sro bool
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		open := func() error { return mysql.CLIOpenWrites(ctx, db) }
@@ -1542,7 +1546,12 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		}
 		unlockAfterOpen()
 		mysql.ClearPutBackRecord(cliLiftLock)
-		if clearErr = p.ClearLock(); clearErr != nil || (role != "master" && !cliLocked) {
+		clearErr = p.ClearLock()
+		if errors.Is(clearErr, mysql.ErrUnsynced) {
+			// The file is gone: the steps after it run all the same.
+			unsynced, clearErr = clearErr, nil
+		}
+		if clearErr != nil || (role != "master" && !cliLocked) {
 			return nil
 		}
 		// With the lock gone, on a master or an unassigned server that was
@@ -1596,6 +1605,10 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	fmt.Fprintln(stdout, unlockMasterDone)
 	if markErr != nil {
 		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
+	}
+	if unsynced != nil {
+		fmt.Fprintf(stderr, unlockRemovedUnsynced+"\n", unsynced)
+		return 1
 	}
 	return 0
 }
@@ -1688,6 +1701,10 @@ func unlockCLILockElsewhere(p *mysql.Pins, role string, l mysql.PromoteLock, yes
 	// The lock is read again under its flock and removed only while it is
 	// still the one shown (or, with --ya, read): another is a changed lock.
 	removed, err := p.ClearCLILockOf(l)
+	var unsynced error
+	if errors.Is(err, mysql.ErrUnsynced) {
+		removed, unsynced, err = true, err, nil
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, unlockCLILockFailed+"\n", err)
 		return 1
@@ -1700,6 +1717,10 @@ func unlockCLILockElsewhere(p *mysql.Pins, role string, l mysql.PromoteLock, yes
 		fmt.Fprintf(stderr, unlockCLILockYa+"\n", role)
 	}
 	fmt.Fprintln(stdout, unlockCLILockDone)
+	if unsynced != nil {
+		fmt.Fprintf(stderr, unlockRemovedUnsynced+"\n", unsynced)
+		return 1
+	}
 	return 0
 }
 
@@ -1743,6 +1764,11 @@ const (
 		"memeriksa kandidat itu; MySQL server ini tidak diubah."
 	// P194 (not in the spec)
 	// unlockStaleLockFailed: the lock file could not be removed: the cause.
+	// unlockRemovedUnsynced is P768: unlock-master removed the lock, but the
+	// removal is not surely on disk.
+	unlockRemovedUnsynced = "Berkas kunci promosi sudah dihapus, tetapi penghapusan itu belum tentu tersimpan ke disk (%v): bila listrik " +
+		"padam, berkas itu bisa muncul lagi dan mengunci server ini lagi. Periksa disk server ini; bila itu terjadi, jalankan lagi: " +
+		"sudo dbpanel agent unlock-master"
 	unlockStaleLockFailed = "Kunci promote lama gagal dihapus (%v); MySQL server ini tidak diubah. Jalankan lagi: sudo dbpanel agent unlock-master"
 )
 

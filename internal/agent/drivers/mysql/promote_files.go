@@ -725,13 +725,30 @@ func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) (und
 		}
 		afterLockMarker()
 	}
-	if err := p.writeLockFile(l); err != nil {
-		if undo != nil {
+	if err := p.writeNewLockFile(l); err != nil {
+		// A lock that stands keeps its marker: the two go together.
+		var stands *LockStandsUnsyncedError
+		if undo != nil && !errors.As(err, &stands) {
 			undo()
 		}
 		return PromoteLock{}, false, err
 	}
 	return l, true, nil
+}
+
+// writeNewLockFile is writeLockFile where no lock stood. A file that was
+// renamed into place but not synced is removed again, so that "not locked"
+// stays true; when it cannot be removed the error is a
+// *LockStandsUnsyncedError. The caller holds LockFlockFile.
+func (p *Pins) writeNewLockFile(l PromoteLock) error {
+	err := p.writeLockFile(l)
+	if !errors.Is(err, ErrUnsynced) {
+		return err
+	}
+	if rerr := p.removeLockFile(); rerr != nil && !errors.Is(rerr, ErrUnsynced) {
+		return &LockStandsUnsyncedError{Err: errors.Join(err, rerr)}
+	}
+	return err
 }
 
 // writeLockFile writes l to the lock file; the caller holds LockFlockFile.
@@ -875,7 +892,7 @@ func (p *Pins) ClearLock() error {
 	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
 		// An earlier removal may not have reached the disk.
 		if err := syncDirPresent(p.dir); err != nil {
-			return fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), errUnsynced, err)
+			return fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), ErrUnsynced, err)
 		}
 		return nil
 	}
@@ -911,7 +928,9 @@ func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
 	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return p.clearCandidateLockThen(nil)
+	cleared, err = p.clearCandidateLockThen(nil)
+	// Not reported as removed while the removal is not on disk.
+	return cleared && !errors.Is(err, ErrUnsynced), err
 }
 
 // clearCandidateLockThen is ClearCandidateLock under one flock hold that
@@ -931,24 +950,30 @@ func (p *Pins) clearCandidateLockThen(after func(removedNonce string) error) (cl
 // PromoteToMaster, A7, and settleRebuilt, A6, ruling R284), in that order.
 func (p *Pins) clearCandidateLockFlocked(after func(removedNonce string) error) (cleared bool, err error) {
 	nonce := ""
+	// A removal that is done but not synced does not stop after: the file is
+	// gone, and a later call would not know which lock it was.
+	var unsynced error
 	l, ok, rerr := p.ReadLock()
 	if rerr == nil && ok && l.Candidate != CLILockCandidate {
 		if err := removeFile(p.path(LockFile)); err != nil {
-			return false, err
+			if !errors.Is(err, ErrUnsynced) {
+				return false, err
+			}
+			unsynced = err
 		}
 		cleared, nonce = true, l.Nonce
 	} else if rerr == nil && !ok {
 		// An earlier removal may not have reached the disk.
 		if err := syncDirPresent(p.dir); err != nil {
-			return false, fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), errUnsynced, err)
+			unsynced = fmt.Errorf("hapus %s: %w: %w", p.path(LockFile), ErrUnsynced, err)
 		}
 	}
 	if after != nil {
 		if err := after(nonce); err != nil {
-			return cleared, err
+			return cleared, errors.Join(unsynced, err)
 		}
 	}
-	return cleared, nil
+	return cleared, unsynced
 }
 
 // ClearCandidateLockOf removes the promote lock when it is still l, a
@@ -1474,3 +1499,17 @@ func (d *Driver) registerRecordReplicas(reg *commands.Registry) {
 		return d.recordReplicasNow(ctx, d.now())
 	})
 }
+
+// textLockStandsUnsynced is P767: a new promote lock whose file is not surely
+// on disk and could not be removed.
+const textLockStandsUnsynced = "kunci promosi berlaku, tetapi belum tentu tersimpan ke disk dan berkasnya tidak bisa dihapus lagi (%v): " +
+	"selama berkas itu ada agent menjaga master ini terkunci, dan kunci itu bisa hilang bila listrik padam. Periksa disk server ini; " +
+	"untuk membuka jalankan: sudo dbpanel agent unlock-master"
+
+// LockStandsUnsyncedError is a new lock file that stands, may not be on disk
+// and could not be removed again.
+type LockStandsUnsyncedError struct{ Err error }
+
+func (e *LockStandsUnsyncedError) Error() string { return fmt.Sprintf(textLockStandsUnsynced, e.Err) }
+
+func (e *LockStandsUnsyncedError) Unwrap() error { return e.Err }

@@ -98,7 +98,7 @@ func releaseStartLock(ctx context.Context, h Host) (found bool, err error) {
 		return found, err
 	}
 	if err := syncDirPresent(filepath.Dir(config)); err != nil {
-		return found, fmt.Errorf("baris init_file kunci start: %w: %w", errUnsynced, err)
+		return found, fmt.Errorf("baris init_file kunci start: %w: %w", ErrUnsynced, err)
 	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
@@ -113,7 +113,7 @@ func releaseStartLock(ctx context.Context, h Host) (found bool, err error) {
 		// Also for a file already gone: an earlier removal may not have
 		// reached the disk.
 		if err := syncDirPresent(filepath.Dir(p)); err != nil {
-			return found, &StartLockFileError{Path: p, Err: fmt.Errorf("%w: %w", errUnsynced, err)}
+			return found, &StartLockFileError{Path: p, Err: fmt.Errorf("%w: %w", ErrUnsynced, err)}
 		}
 	}
 	return found, nil

@@ -489,3 +489,16 @@ func SetLockFileHooks(write func(openedAt, openDone bool) error, remove func() e
 	}
 	return func() { lockWriteHook, lockRemoveHook = oldW, oldR }
 }
+
+// SetDirSyncHook makes the sync of a directory after a rename or removal
+// fail where fail returns an error. It returns what undoes it. For tests.
+func SetDirSyncHook(fail func(dir string) error) (restore func()) {
+	old := syncDirFn
+	syncDirFn = func(dir string) error {
+		if err := fail(dir); err != nil {
+			return err
+		}
+		return old(dir)
+	}
+	return func() { syncDirFn = old }
+}

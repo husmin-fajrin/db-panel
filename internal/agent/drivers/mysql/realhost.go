@@ -136,10 +136,10 @@ func (h *host) WriteConfig(content string) (string, error) {
 }
 
 // writtenPath is WriteConfig's path beside a failed write: path when the
-// content is in place all the same (errUnsynced), so that the caller can
+// content is in place all the same (ErrUnsynced), so that the caller can
 // still validate it and put the old one back.
 func writtenPath(path string, err error) string {
-	if errors.Is(err, errUnsynced) {
+	if errors.Is(err, ErrUnsynced) {
 		return path
 	}
 	return ""
@@ -198,7 +198,7 @@ func replaceBlock(file, content string) (string, error) {
 
 // writeFileAtomic replaces path with data through a temporary file in the
 // same directory, keeping the old file's owner, and syncs the directory. An
-// errUnsynced error means path holds data, but maybe not after a power loss.
+// ErrUnsynced error means path holds data, but maybe not after a power loss.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	fail := func(err error) error { return fmt.Errorf("tulis %s: %w", path, err) }
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
@@ -234,7 +234,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return fail(err)
 	}
 	if err := syncDirFn(filepath.Dir(path)); err != nil {
-		return fail(fmt.Errorf("%w: %w", errUnsynced, err))
+		return fail(fmt.Errorf("%w: %w", ErrUnsynced, err))
 	}
 	return nil
 }

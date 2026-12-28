@@ -398,6 +398,9 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 		if lease != nil {
 			d.closeLeaseAfterFailedLock(lease)
 		}
+		if stands := (*LockStandsUnsyncedError)(nil); errors.As(err, &stands) {
+			return res, stands
+		}
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
 	if !written {

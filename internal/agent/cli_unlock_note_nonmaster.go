@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -146,8 +147,16 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 			return code
 		}
 		defer o.release()
-		if code := u.removeOnly(o); code != 0 {
-			return code
+		removeCode, unsynced := u.removeOnly(o)
+		if unsynced != nil {
+			// The file is gone: the note goes all the same, then this is said.
+			defer func() {
+				fmt.Fprintf(stderr, unlockRemovedUnsynced+"\n", unsynced)
+				code = 1
+			}()
+		}
+		if removeCode != 0 {
+			return removeCode
 		}
 		return clearNoteNonMaster(p, n, stdout, stderr)
 	case cliElsewhere:
@@ -164,6 +173,14 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 			return 1
 		}
 		removed, err := p.ClearCLILockOf(l)
+		if errors.Is(err, mysql.ErrUnsynced) {
+			// The file is gone: the note goes all the same, then this is said.
+			defer func(err error) {
+				fmt.Fprintf(stderr, unlockRemovedUnsynced+"\n", err)
+				code = 1
+			}(err)
+			removed, err = true, nil
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, unlockCLILockFailed+"\n", err)
 			return 1

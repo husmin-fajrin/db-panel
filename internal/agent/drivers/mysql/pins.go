@@ -795,9 +795,19 @@ func (p *Pins) flockThenMu(names []string, f func(flocked bool) error) error {
 }
 
 // PromoteToMaster pins this server as master and removes its source pin:
-// the candidate at the end of a promotion.
+// the candidate at the end of a promotion. A step that is done but not
+// synced (ErrUnsynced) does not stop the later ones; its error is returned
+// once all of them ran.
 func (p *Pins) PromoteToMaster() error {
-	return p.flockThenMu([]string{LockFile}, func(flocked bool) error {
+	var unsynced []error
+	done := func(err error) error {
+		if errors.Is(err, ErrUnsynced) {
+			unsynced = append(unsynced, err)
+			return nil
+		}
+		return err
+	}
+	err := p.flockThenMu([]string{LockFile}, func(flocked bool) error {
 		defer p.forget()
 		p.settled = true
 		// A candidate's promote lock left from when this server was a
@@ -807,20 +817,21 @@ func (p *Pins) PromoteToMaster() error {
 		// stays. The armed entry of the lock removed goes in the same flock
 		// hold, no other (A7).
 		if flocked {
-			if _, err := p.clearCandidateLockFlocked(func(nonce string) error {
+			_, err := p.clearCandidateLockFlocked(func(nonce string) error {
 				if nonce == "" {
 					return nil
 				}
-				return p.disarmLocked(nonce)
-			}); err != nil {
+				return done(p.disarmLocked(nonce))
+			})
+			if err := done(err); err != nil {
 				return err
 			}
 		}
-		if err := p.writeRole(roleMaster); err != nil {
+		if err := done(p.writeRole(roleMaster)); err != nil {
 			return err
 		}
 		for _, name := range []string{SourceFile, SourceAddrFile} {
-			if err := removeFile(p.path(name)); err != nil {
+			if err := done(removeFile(p.path(name))); err != nil {
 				return err
 			}
 		}
@@ -834,6 +845,7 @@ func (p *Pins) PromoteToMaster() error {
 		}
 		return nil
 	})
+	return errors.Join(append(unsynced, err)...)
 }
 
 // SourceDial is the pinned source as the agent itself reads it: the host
@@ -866,14 +878,14 @@ func removeFile(path string) error {
 		return fmt.Errorf("hapus %s: %w", path, err)
 	}
 	if err := syncDirPresent(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("hapus %s: %w: %w", path, errUnsynced, err)
+		return fmt.Errorf("hapus %s: %w: %w", path, ErrUnsynced, err)
 	}
 	return nil
 }
 
-// errUnsynced marks a rename or removal that is done but whose directory
+// ErrUnsynced marks a rename or removal that is done but whose directory
 // could not be synced: a power loss may undo it.
-var errUnsynced = errors.New("direktorinya belum tersimpan ke disk")
+var ErrUnsynced = errors.New("direktorinya belum tersimpan ke disk")
 
 // syncDirPresent is syncDirFn; a directory that is not there holds nothing
 // to sync.
@@ -1433,7 +1445,7 @@ func writePin(path, value string) error {
 	}
 	// The rename survives a crash only once the directory is synced.
 	if err := syncDirFn(filepath.Dir(path)); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w: %w", ErrUnsynced, err))
 	}
 	return nil
 }

@@ -437,16 +437,16 @@ func errInventoryCut(what string) error {
 		"database yang dibuang atau ditimpa tanpa dicek", what, maxInventoryDBs)
 }
 
-// textTooManyDatabases is P756: a create, rebuild or resync needs the whole
-// database list of a server and the panel's copy of it is cut.
-const textTooManyDatabases = "database di %s lebih dari %d, lebih banyak daripada yang bisa didaftar panel; " +
-	"pekerjaan dihentikan pada langkah ini, tanpa membuang atau menyalin database. Minta administrator MySQL mengurangi database " +
-	"yang tidak diperlukan di server itu sampai paling banyak %d, lalu ulangi pekerjaan ini. Bila tidak bisa dikurangi, " +
-	"replika untuk server ini harus disiapkan di luar panel"
-
-// errTooManyDatabases is P756 about the server what names.
-func errTooManyDatabases(what string) error {
-	return stepError(fmt.Sprintf(textTooManyDatabases, what, maxInventoryDBs, maxInventoryDBs))
+// fullInventory is refreshInventory for a step that works out something from
+// the server's databases: it returns every name the agent answered. Only the
+// stored copy is cut at maxInventoryDBs.
+func (r *Runner) fullInventory(ctx context.Context, serverID int64) ([]proto.DatabaseInfo, error) {
+	var all []proto.DatabaseInfo
+	_, _, err := r.inventoryCallChecked(ctx, serverID, "mysql.inventory", nil, func(res proto.ConnectResult) error {
+		all = res.Databases
+		return nil
+	})
+	return all, err
 }
 
 func (r *Runner) inventoryCall(ctx context.Context, serverID int64, cmd string, params any) (proto.ConnectResult, error) {

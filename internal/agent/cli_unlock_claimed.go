@@ -962,47 +962,82 @@ func (u *unlockRun) removeNonMaster() int {
 		return code
 	}
 	defer o.release()
-	return u.removeOnly(o)
+	code, unsynced := u.removeOnly(o)
+	if unsynced != nil {
+		fmt.Fprintf(u.stderr, unlockRemovedUnsynced+"\n", unsynced)
+		return 1
+	}
+	return code
 }
 
 // removeOnly is item 5 on another role: the lock file is removed under the
 // flock; a claimed lock first writes E2 (P392d), and a write that fails keeps
 // the file (P419).
-func (u *unlockRun) removeOnly(o *openCtx) int {
+func (u *unlockRun) removeOnly(o *openCtx) (code int, unsynced error) {
 	if o.cs.Claimed {
 		if err := u.p.WriteFormerReplica(mysql.FormerReplica{At: time.Now(), CandidateUUID: u.l.CandidateUUID}); err != nil {
 			fmt.Fprintln(u.stderr, mysql.FormerReplicaNotWrittenText(err))
-			return 1
+			return 1, unsynced
 		}
 	}
 	removed, err := u.p.RemoveLockFileCLI(o.cur)
+	if errors.Is(err, mysql.ErrUnsynced) {
+		removed, unsynced, err = true, err, nil
+	}
 	if err != nil {
 		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
-		return 1
+		return 1, unsynced
 	}
 	if !removed {
 		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
-		return 1
+		return 1, unsynced
 	}
 	// A8: the entry of the lock removed here goes with it.
-	if err := u.p.DisarmCLI(o.cur.Nonce); err != nil {
+	if err := u.p.DisarmCLI(o.cur.Nonce); errors.Is(err, mysql.ErrUnsynced) {
+		unsynced = errors.Join(unsynced, err)
+	} else if err != nil {
 		slog.Warn("unlock-master: the armed entry of the removed lock not removed", "nonce", o.cur.Nonce, "err", err)
 	}
 	if unlockStepHook("after-remove") {
-		return crashCode
+		return crashCode, unsynced
 	}
 	if u.yes {
 		fmt.Fprintf(u.stderr, unlockStaleLockYa+"\n", u.l.Candidate, u.l.Deadline.Local().Format(time.RFC3339), u.role)
 	}
 	fmt.Fprintln(u.stdout, unlockStaleLockDone)
-	return 0
+	return 0, unsynced
 }
 
 // openMaster is item 5 on a master, in the order of spec 6.4: OpenedAt, the
 // claim held when the last resort took it, OpenWrites, OpenDone, the lock
 // file removed whatever OpenDone did. A lock with no nonce (an older agent's)
 // has nothing to key OpenedAt and OpenDone on and goes without them.
-func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool) int {
+func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool) (code int) {
+	// A removal that is done but not synced does not stop the steps after it
+	// (the file is gone, and a rerun would not know them): it is said at the
+	// end.
+	var unsynced error
+	gone := func(err error) error {
+		if errors.Is(err, mysql.ErrUnsynced) {
+			unsynced = errors.Join(unsynced, err)
+			return nil
+		}
+		return err
+	}
+	// again is gone for the removals that follow one already reported; alone,
+	// theirs keeps its own text (P464, P479).
+	again := func(err error) error {
+		if unsynced != nil {
+			return gone(err)
+		}
+		return err
+	}
+	defer func() {
+		if unsynced != nil && code != crashCode {
+			fmt.Fprintf(u.stderr, unlockRemovedUnsynced+"\n", unsynced)
+			code = 1
+		}
+	}()
 	release := func() {
 		if claim != nil {
 			claim.Release()
@@ -1074,7 +1109,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	}
 	if !u.noFile {
 		_, rmErr := u.p.RemoveLockFileCLI(o.cur)
-		if rmErr != nil {
+		if rmErr = gone(rmErr); rmErr != nil {
 			if doneErr != nil {
 				// Nothing records that this path opened M and nothing can be
 				// relocked from a file: this path locks it again itself.
@@ -1120,9 +1155,9 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 			noteErr = fmt.Errorf(textNoteKeptRelocked, onOff(hro), onOff(hsro))
 		default:
 			removalTried = true
-			noteErr = u.p.ClearLeftoverNote(shown)
+			noteErr = again(u.p.ClearLeftoverNote(shown))
 			if !forced {
-				if err := u.p.ClearArmedShown(shown, lockNonce); err != nil {
+				if err := again(u.p.ClearArmedShown(shown, lockNonce)); err != nil {
 					noteErr = errors.Join(noteErr, err)
 				}
 			}
@@ -1136,7 +1171,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		}
 	}
 	if lockNonce != "" {
-		if err := u.p.DisarmCLI(lockNonce); err != nil {
+		if err := gone(u.p.DisarmCLI(lockNonce)); err != nil {
 			slog.Warn("unlock-master: the armed entry of the removed lock not removed", "nonce", lockNonce, "err", err)
 		}
 	}
@@ -1153,7 +1188,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	}
 	if u.kind != "" {
 		// The lock file as today: removed after the opening, outside the flock.
-		if err := u.p.ClearLock(); err != nil {
+		if err := gone(u.p.ClearLock()); err != nil {
 			fmt.Fprintf(u.stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", err)
 			return 1
 		}

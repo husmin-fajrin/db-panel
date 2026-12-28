@@ -74,6 +74,11 @@ var (
 	relayLogEvery = 5 * time.Second
 )
 
+// textPromotedUnsynced is P769: the promote is finished, but removing the old
+// lock or pins is not surely on disk.
+const textPromotedUnsynced = "server ini sudah master, tetapi penghapusan kunci atau pin lama belum tentu tersimpan ke disk " +
+	"(periksa disk server ini): %w"
+
 // errRelayWaitTimeout is WAIT_FOR_EXECUTED_GTID_SET returning 1.
 var errRelayWaitTimeout = errors.New("WAIT_FOR_EXECUTED_GTID_SET habis waktu")
 
@@ -2170,8 +2175,14 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		return fmt.Errorf("baca gtid_executed: %w", err)
 	}
 	res.GTIDExecuted = strings.ReplaceAll(set, "\n", "")
+	// A pin in place but not surely on disk does not stop the promote's end:
+	// its records are finished first, then the job says so.
+	var unsynced error
 	if err := d.pins.PromoteToMaster(); err != nil {
-		return fmt.Errorf("server ini sudah bisa ditulis, tetapi pin master gagal ditulis: %w", err)
+		if !errors.Is(err, ErrUnsynced) || !d.pins.RoleIs(roleMaster) {
+			return fmt.Errorf("server ini sudah bisa ditulis, tetapi pin master gagal ditulis: %w", err)
+		}
+		unsynced = err
 	}
 	pr := Promoted{At: d.now().UTC(), Mode: mode, OldSource: peerKey(p.OldSource), GTIDExecuted: res.GTIDExecuted}
 	res.Mode = mode
@@ -2187,6 +2198,9 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	}
 	// The channel is gone (RESET REPLICA ALL above): the value is released.
 	d.releaseAfterPromote(ctx, db)
+	if unsynced != nil {
+		return fmt.Errorf(textPromotedUnsynced, unsynced)
+	}
 	j.Logf("info", "server ini sekarang master")
 	return nil
 }

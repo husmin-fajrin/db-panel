@@ -395,7 +395,7 @@ func writeStartLock(ctx context.Context, h Host) error {
 	ferr := writeStartLockFile(path)
 	if ferr != nil {
 		ferr = fmt.Errorf("berkas kunci start: %w", ferr)
-		if !errors.Is(ferr, errUnsynced) {
+		if !errors.Is(ferr, ErrUnsynced) {
 			return ferr
 		}
 	}
@@ -430,7 +430,7 @@ func writeStartLockFile(path string) error {
 		}
 	}
 	werr := writeFileAtomic(path, []byte(startLockContent), 0o644)
-	if werr != nil && !errors.Is(werr, errUnsynced) {
+	if werr != nil && !errors.Is(werr, ErrUnsynced) {
 		return werr
 	}
 	if root {
