@@ -229,7 +229,7 @@ func TestMarkerMeasurements(t *testing.T) {
 				t.Fatal(err)
 			}
 			var doDB, ignoreDB, execSet string
-			if err := r.root.QueryRow("SHOW MASTER STATUS").Scan(&file, &pos, &doDB, &ignoreDB, &execSet); err != nil {
+			if err := r.root.QueryRow(binlogStatusStatement(t, r.root)).Scan(&file, &pos, &doDB, &ignoreDB, &execSet); err != nil {
 				t.Fatal(err)
 			}
 			return

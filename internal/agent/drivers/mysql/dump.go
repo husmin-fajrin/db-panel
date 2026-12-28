@@ -405,8 +405,9 @@ func checkClients(ctx context.Context, h Host, loadBin, localFile, dumpBin strin
 
 // probeArgs are the dump's arguments for a schema-only trial run that
 // takes no lock on the master: with --set-gtid-purged other than OFF,
-// mysqldump runs FLUSH TABLES (binary-logged) and FLUSH TABLES WITH READ
-// LOCK even with --no-data.
+// mysqldump runs FLUSH TABLES (binary-logged by 8.0's, not by 9.7's, which
+// sends FLUSH LOCAL TABLES) and FLUSH TABLES WITH READ LOCK even with
+// --no-data.
 func probeArgs(defaultsFile string, databases []string, tls clientTLS) []string {
 	args := dumpArgs(defaultsFile, databases, "OFF", tls)
 	return append([]string{args[0], "--no-data"}, args[1:]...)

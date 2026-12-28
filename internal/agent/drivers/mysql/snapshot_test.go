@@ -482,8 +482,8 @@ func TestDumpSelectedDatabasesOnly(t *testing.T) {
 
 	rig := rootRig(replica)
 	res := snapshotResult(t, rig.run(t, "mysql.dumpFrom", dumpParams(master, "a", "toko-online")))
-	// mysqldump's FLUSH TABLES is a transaction on the master: its
-	// gtid_executed at the dump is the one after it.
+	// The master's gtid_executed at the dump: 8.0's mysqldump adds its own
+	// FLUSH TABLES to it, 9.7's adds nothing.
 	want := gtidExecuted(t, mdb)
 	if res.Method != "dump" || res.Bytes == 0 || res.TookMs <= 0 {
 		t.Errorf("result = %+v", res)
@@ -884,12 +884,20 @@ func TestClientDefaultsAcceptedByMysql(t *testing.T) {
 		t.Errorf("CURRENT_USER() = %q", out.String())
 	}
 
-	// The trial run leaves no transaction on the master; the real dump's
-	// FLUSH TABLES does, which shows the check would see one.
+	// The trial run flushes nothing and leaves no transaction on the master.
+	// The real dump flushes, which shows the check would see it: 8.0's
+	// mysqldump with a binary-logged FLUSH TABLES, a transaction on the
+	// master, 9.7's with FLUSH LOCAL TABLES, which is not logged.
 	execAll(t, root, "CREATE DATABASE a", "CREATE TABLE a.t (id INT)")
 	dump, err := mysql.FindClientToolErr(inst.Layout().MysqldPath, "mysqldump")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// TRUNCATE is binary-logged, so it comes before gtid_executed is read.
+	execAll(t, root, "SET GLOBAL log_output = 'TABLE'", "TRUNCATE mysql.general_log", "SET GLOBAL general_log = ON")
+	flushes := func() []string {
+		return amStrings(t, root, "SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log "+
+			"WHERE user_host LIKE 'dumper%' AND argument LIKE 'FLUSH%' ORDER BY event_time")
 	}
 	before := gtidExecuted(t, root)
 	if err := inst.Host().Exec(context.Background(), nil, io.Discard, dump, mysql.ProbeArgs(path, []string{"a"})...); err != nil {
@@ -898,11 +906,22 @@ func TestClientDefaultsAcceptedByMysql(t *testing.T) {
 	if got := gtidExecuted(t, root); got != before {
 		t.Errorf("trial run changed gtid_executed from %q to %q", before, got)
 	}
+	if got := flushes(); len(got) != 0 {
+		t.Errorf("trial run flushed: %q", got)
+	}
 	if err := inst.Host().Exec(context.Background(), nil, io.Discard, dump, mysql.DumpArgs(path, []string{"a"}, "ON")...); err != nil {
 		t.Fatal(err)
 	}
-	if got := gtidExecuted(t, root); got == before {
-		t.Error("the real dump left no FLUSH TABLES transaction; the trial-run check proves nothing")
+	v, series := instanceVersion(t, inst)
+	want, logged := []string{"FLUSH TABLES", "FLUSH TABLES WITH READ LOCK"}, true
+	if series != "8.0" {
+		want, logged = []string{"FLUSH /*!40101 LOCAL */ TABLES", "FLUSH /*!40101 LOCAL */ TABLES WITH READ LOCK"}, false
+	}
+	if got := flushes(); !slices.Equal(got, want) {
+		t.Errorf("MySQL %s: the real dump flushed %q, measured %q", v, got, want)
+	}
+	if got := gtidExecuted(t, root); (got != before) != logged {
+		t.Errorf("MySQL %s: the real dump moved gtid_executed from %q to %q; measured a transaction: %v", v, before, got, logged)
 	}
 }
 
@@ -1161,7 +1180,7 @@ func TestDumpAllDatabasesReplacesAdminAccount(t *testing.T) {
 
 	rig, creds := adminRig(t, replica)
 	res := snapshotResult(t, rig.run(t, "mysql.dumpFrom", dumpParams(master)))
-	// mysqldump's FLUSH TABLES is a transaction of the master's too.
+	// With 8.0's mysqldump its FLUSH TABLES is in the set too.
 	want := gtidExecuted(t, mdb)
 	if !res.AdminReplaced || res.GTIDExecuted != want {
 		t.Fatalf("result = %+v, want AdminReplaced with gtid %q", res, want)

@@ -191,10 +191,30 @@ func am2File(t *testing.T, inst *testmysql.Instance, name string, b []byte, mode
 	return path
 }
 
+// MySQL's refusal of ALTER INSTANCE RELOAD TLS for certificate files it will
+// not load (9.7.4: one that is expired or not yet valid; 8.0.46 loads them).
+const am2ErrTLSRefused = 3888
+
 // install gives inst a certificate for its own address, signed by ca and
 // valid until notAfter, with ALTER INSTANCE RELOAD TLS, and returns the
 // certificate's serial and the statement's warnings.
 func (ca *am2CA) install(t *testing.T, inst *testmysql.Instance, db *sql.DB, notAfter time.Time) (serial string, warnings []string) {
+	t.Helper()
+	serial, warnings, err := ca.load(t, inst, db, notAfter)
+	if err != nil {
+		t.Fatalf("ALTER INSTANCE RELOAD TLS: %v", err)
+	}
+	// The probe needs a name the server lets try from this address (1130
+	// comes before TLS).
+	amUnlogged(t, db, "CREATE USER IF NOT EXISTS am2_probe@'%' IDENTIFIED BY '"+amPassword+"'")
+	if got := am2ServedSerial(t, inst); got != serial {
+		t.Fatalf("a new connection is served serial %s, want the installed %s", got, serial)
+	}
+	return serial, warnings
+}
+
+// load is install's statements: err is the reload's own.
+func (ca *am2CA) load(t *testing.T, inst *testmysql.Instance, db *sql.DB, notAfter time.Time) (serial string, warnings []string, err error) {
 	t.Helper()
 	ca.n++
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -224,10 +244,14 @@ func (ca *am2CA) install(t *testing.T, inst *testmysql.Instance, db *sql.DB, not
 	}
 	defer c.Close()
 	for _, q := range []string{"SET GLOBAL ssl_ca = '" + caFile + "'", "SET GLOBAL ssl_cert = '" + certFile + "'",
-		"SET GLOBAL ssl_key = '" + keyFile + "'", "ALTER INSTANCE RELOAD TLS"} {
+		"SET GLOBAL ssl_key = '" + keyFile + "'"} {
 		if _, err := c.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
+	}
+	serial = strconv.FormatInt(ca.n, 16)
+	if _, err := c.ExecContext(ctx, "ALTER INSTANCE RELOAD TLS"); err != nil {
+		return serial, nil, err
 	}
 	rows, err := c.QueryContext(ctx, "SHOW WARNINGS")
 	if err != nil {
@@ -242,14 +266,7 @@ func (ca *am2CA) install(t *testing.T, inst *testmysql.Instance, db *sql.DB, not
 		}
 		warnings = append(warnings, fmt.Sprintf("%s %d %s", level, code, msg))
 	}
-	serial = strconv.FormatInt(ca.n, 16)
-	// The probe needs a name the server lets try from this address (1130
-	// comes before TLS).
-	amUnlogged(t, db, "CREATE USER IF NOT EXISTS am2_probe@'%' IDENTIFIED BY '"+amPassword+"'")
-	if got := am2ServedSerial(t, inst); got != serial {
-		t.Fatalf("a new connection is served serial %s, want the installed %s", got, serial)
-	}
-	return serial, warnings
+	return serial, warnings, nil
 }
 
 // am2ServedSerial is the serial of the certificate a new connection to
@@ -773,6 +790,18 @@ func TestAccountMeasurements2_U9(t *testing.T) {
 	am2Create(t, m, "am2_repl", host, amPassword, "REPLICATION SLAVE")
 	amExec(t, m, "CREATE DATABASE db", "CREATE TABLE db.t (id INT PRIMARY KEY)")
 	am2Point(t, r, mInst, "am2_repl", caFile)
+	// A channel given no SOURCE_RETRY_COUNT takes the server's default: with
+	// 9.7's the IO thread gives up for good after 10 tries. The agent's own
+	// statement names 86400 (sourceStatement), and so does this channel from
+	// here on.
+	retries := "86400"
+	if _, series := instanceVersion(t, rInst); series != "8.0" {
+		retries = "10"
+	}
+	if got := amString(t, r, "SELECT CONNECTION_RETRY_COUNT FROM performance_schema.replication_connection_configuration"); got != retries {
+		t.Fatalf("default SOURCE_RETRY_COUNT = %s, measured %s", got, retries)
+	}
+	amExec(t, r, "STOP REPLICA", "CHANGE REPLICATION SOURCE TO SOURCE_RETRY_COUNT=86400", "START REPLICA")
 	am2Streaming(t, m, r)
 	if st := amReplStatus(t, r); st["Source_SSL_Verify_Server_Cert"] != "Yes" || st["Source_SSL_CA_File"] != caFile {
 		t.Fatalf("replication is not verified: %v", st)
@@ -810,8 +839,28 @@ func TestAccountMeasurements2_U9(t *testing.T) {
 	id = am2OneDump(t, m, "am2_repl")
 	flows("reconnected, new certificate", id)
 
-	third, warn := ca.install(t, mInst, m, time.Now().Add(-time.Hour))
-	t.Logf("RELOAD TLS with an expired certificate (serial %s): accepted, warnings %q", third, warn)
+	// An expired certificate: 8.0 loads it. 9.7 refuses the reload and goes
+	// on serving the previous one, so there it gets to be expired the only
+	// way left, by running out while it is served.
+	if v, series := instanceVersion(t, mInst); series == "8.0" {
+		third, warn := ca.install(t, mInst, m, time.Now().Add(-time.Hour))
+		t.Logf("MySQL %s: RELOAD TLS with an expired certificate (serial %s): accepted, warnings %q", v, third, warn)
+	} else {
+		before := am2ServedSerial(t, mInst)
+		third, _, err := ca.load(t, mInst, m, time.Now().Add(-time.Hour))
+		t.Logf("MySQL %s: RELOAD TLS with an expired certificate (serial %s): %s", v, third, cmErrno(err))
+		if got := am2ServedSerial(t, mInst); mysqlErrNumber(err) != am2ErrTLSRefused || got != before {
+			t.Fatalf("expired certificate: reload %v, served serial %s; measured errno %d and still %s", err, got, am2ErrTLSRefused, before)
+		}
+		flows("after the refused reload", id)
+		notAfter := time.Now().Add(20 * time.Second)
+		short, warn := ca.install(t, mInst, m, notAfter)
+		t.Logf("RELOAD TLS with a short-lived certificate (serial %s): accepted, warnings %q", short, warn)
+		time.Sleep(time.Until(notAfter.Add(2 * time.Second)))
+		if got := am2ServedSerial(t, mInst); got != short {
+			t.Fatalf("served serial %s after expiry, want still %s", got, short)
+		}
+	}
 	time.Sleep(5 * time.Second)
 	flows("5 s after the reload, expired certificate", id)
 
@@ -1258,7 +1307,7 @@ func TestAccountMeasurements2_U14(t *testing.T) {
 		src := write("source.cnf", proto.ConnectParams{User: params.User, Password: params.Password, Host: params.Host, Port: params.Port}, "",
 			mysql.SourceTLSOptions(params))
 		local := write("local.cnf", proto.ConnectParams{User: "root"}, l.Socket, "")
-		amExec(t, db, "RESET MASTER")
+		amExec(t, db, resetStatement(t, db))
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 		dumpArgs := mysql.SourceDumpArgs(src, params, "ON")

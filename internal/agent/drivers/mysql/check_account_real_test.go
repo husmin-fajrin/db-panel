@@ -487,8 +487,23 @@ func TestCheckAccountWithoutTLS(t *testing.T) {
 // On a server whose default plugin is sha256_password the agent's own login
 // gets that plugin, and its stored hash is still checked.
 func TestCheckAccountCapturedOtherDefaultPlugin(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--default-authentication-plugin=sha256_password"}})
+	// --loose-: MySQL 9 removed the option and its variable, and would not
+	// start with it.
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--loose-default-authentication-plugin=sha256_password"}})
 	db := rootDB(t, inst)
+	var old string
+	err := db.QueryRow("SELECT @@default_authentication_plugin").Scan(&old)
+	if v, series := instanceVersion(t, inst); series == "8.0" {
+		if err != nil || old != "sha256_password" {
+			t.Fatalf("MySQL %s: default_authentication_plugin = %q, %v", v, old, err)
+		}
+	} else {
+		if mysqlErrNumber(err) != 1193 {
+			t.Fatalf("MySQL %s: default_authentication_plugin = %q, %v; measured errno 1193, unknown variable", v, old, err)
+		}
+		// The first factor of authentication_policy names the default here.
+		execAll(t, db, "SET GLOBAL authentication_policy = 'sha256_password'")
+	}
 	execAll(t, db, "CREATE USER ''@'localhost'", "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 	r := newPinRig(t, inst.Host(), pinDir(t, "replica", "10.0.0.1:3306"))
 	for _, created := range []bool{true, false} {

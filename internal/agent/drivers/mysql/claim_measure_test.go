@@ -870,12 +870,22 @@ func TestClaimMeasurements(t *testing.T) {
 		nc := cred
 		nc.Port = nrec.port()
 		run("server offering no TLS (caching_sha2_password account)", nc, nrec.seen, 5*time.Second, "none", "TLS requested but server does not support TLS", greeting1)
-		execAll(t, noTLS.admin, "CREATE USER 'peernative'@'%' IDENTIFIED WITH mysql_native_password BY "+sqlLiteral(replPassword))
-		nrec2 := cmStartRecorder(t, nup)
-		nc2 := cred
-		nc2.User = "peernative"
-		nc2.Port = nrec2.port()
-		run("server offering no TLS (native password account)", nc2, nrec2.seen, 5*time.Second, "none", "TLS requested but server does not support TLS", greeting1)
+		createNative := "CREATE USER 'peernative'@'%' IDENTIFIED WITH mysql_native_password BY " + sqlLiteral(replPassword)
+		if v, series := instanceVersion(t, noTLS.inst); series == "8.0" {
+			execAll(t, noTLS.admin, createNative)
+			nrec2 := cmStartRecorder(t, nup)
+			nc2 := cred
+			nc2.User = "peernative"
+			nc2.Port = nrec2.port()
+			run("server offering no TLS (native password account)", nc2, nrec2.seen, 5*time.Second, "none", "TLS requested but server does not support TLS", greeting1)
+		} else {
+			// MySQL 9 removed the plugin: there is no such account to read.
+			_, err := noTLS.admin.Exec(createNative)
+			t.Logf("MySQL %s, %s", v, cmErrno(err))
+			if mysqlErrNumber(err) != 1524 {
+				t.Errorf("MySQL %s took a mysql_native_password account: %v; measured errno 1524", v, err)
+			}
+		}
 		t.Log("2061 (Authentication requires secure connection): ReadPeer always requires TLS, so it is not produced by any case above; see the server-without-TLS lines for what comes instead")
 	})
 
@@ -969,10 +979,11 @@ func TestClaimMeasurements(t *testing.T) {
 		g := raw("own + two foreign uuids, gaps (1-3:5:7-8 and 1-2:4)")
 		var show string
 		var f1, f2, f3, f4 sql.NullString
-		if err := r.admin.QueryRow("SHOW MASTER STATUS").Scan(&f1, &f2, &f3, &f4, &show); err == nil {
-			t.Logf("SHOW MASTER STATUS Executed_Gtid_Set = %q", show)
+		status := binlogStatusStatement(t, r.admin)
+		if err := r.admin.QueryRow(status).Scan(&f1, &f2, &f3, &f4, &show); err == nil {
+			t.Logf("%s Executed_Gtid_Set = %q", status, show)
 		} else {
-			t.Logf("SHOW MASTER STATUS: %v", err)
+			t.Logf("%s: %v", status, err)
 		}
 		r.inst.Restart(t)
 		admin := rootDBOne(t, r)
