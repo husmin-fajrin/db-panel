@@ -324,6 +324,11 @@ func (m *Monitor) partialMessage(topo store.Topology, p store.Promotion) string 
 	case topo.MasterServerID == p.OldMasterServerID:
 		return head + fmt.Sprintf("%s belum menjadi master dan master %s masih dikunci, jadi aplikasi tidak bisa menulis. ",
 			m.serverName(p.NewMasterServerID), m.serverName(p.OldMasterServerID)) + retryAdvice
+	case oldMasterState(p) == quarantineStatePending && m.holdsPending(p):
+		// P843.
+		return head + fmt.Sprintf("master lama %s belum dikarantina: agent-nya melaporkan root membukanya sesudah "+
+			"promote selesai, jadi panel tidak mengirim karantina ke sana; pastikan aplikasi hanya menulis ke satu server. ",
+			m.serverName(p.OldMasterServerID)) + retryAdvice
 	case oldMasterState(p) == quarantineStatePending:
 		// P807.
 		return head + fmt.Sprintf("master lama %s belum dikarantina karena agent-nya belum terjangkau atau menolak "+

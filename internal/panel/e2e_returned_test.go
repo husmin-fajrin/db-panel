@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net/url"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // snapshotRestore takes a crash-consistent copy of n as a VM snapshot
@@ -105,11 +108,41 @@ func wantQuarantineOnDisk(t *testing.T, n *e2eNode) {
 	}
 }
 
-// TestE2EReturnedOldMasterQuarantinedAgain: after a planned promote the old
-// master's machine is put back as it was before, as a restored VM snapshot
-// would: it is a writable master again, the agent knows nothing of the
-// promote, and the panel puts the quarantine back on its own.
-func TestE2EReturnedOldMasterQuarantinedAgain(t *testing.T) {
+// pressRequarantine presses "Pasang karantina lagi" on n's page.
+func (e *e2ePromoteTopology) pressRequarantine(t *testing.T, n *e2eNode) {
+	t.Helper()
+	id := strconv.FormatInt(n.srv(), 10)
+	if page := e.ui.get("/servers/" + id); !strings.Contains(page, `action="/servers/`+id+`/requarantine"`) {
+		t.Fatalf("no Pasang karantina lagi button:\n%s", pageText(page))
+	}
+	loc := e.ui.postRedirect("/servers/"+id+"/requarantine",
+		url.Values{"confirm_token": {e.ui.confirmToken(web.ActRequarantine, "server", n.srv())}})
+	if loc != "/servers/"+id+"?pesan=karantina-terpasang" {
+		t.Fatalf("Pasang karantina lagi redirected to %q", loc)
+	}
+}
+
+// leftWritable checks that the panel left n writable through several rounds.
+func (e *e2ePromoteTopology) leftWritable(t *testing.T, n *e2eNode) {
+	t.Helper()
+	time.Sleep(45 * time.Second)
+	if v := globalVar(t, n.db, "super_read_only"); v != "OFF" {
+		t.Fatalf("super_read_only = %s: the panel locked the server by itself", v)
+	}
+	if role := readPin(t, n.agent.dir, "role"); role != "master" {
+		t.Fatalf("role pin = %q, want master", role)
+	}
+	if strings.Contains(e.logs.String(), "quarantine sent again") {
+		t.Fatal("the panel sent a quarantine by itself")
+	}
+}
+
+// TestE2EReturnedOldMasterWarnedThenQuarantinedByButton: after a planned
+// promote the old master's machine is put back as it was before, as a
+// restored VM snapshot would: it is a writable master again and the agent
+// knows nothing of the promote. The panel only warns, and "Pasang karantina
+// lagi" locks it.
+func TestE2EReturnedOldMasterWarnedThenQuarantinedByButton(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
 	p, m, ra := e.p, e.master, e.ra
@@ -121,18 +154,50 @@ func TestE2EReturnedOldMasterQuarantinedAgain(t *testing.T) {
 	wantQuarantineOnDisk(t, m)
 
 	restore()
-	waitVar(t, m.db, "super_read_only", "ON")
-	waitForWithin(t, e2eWait, "master_returned saying the panel locked it again", func() bool {
+	waitForWithin(t, e2eWait, "master_returned saying the server came back without a record", func() bool {
 		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
-		return open && strings.Contains(a.Message, "Panel sendiri yang memasang karantina lagi")
+		return open && strings.Contains(a.Message, "kembali tanpa catatan pembukaan") &&
+			strings.Contains(a.Message, "Panel tidak menguncinya sendiri")
 	})
+	e.leftWritable(t, m)
+	e.pressRequarantine(t, m)
+	waitVar(t, m.db, "super_read_only", "ON")
 	e.wantQuarantined(t, m)
+	wantQuarantineOnDisk(t, m)
+}
+
+// TestE2EPendingQuarantineSentRightAfterACheck: the old master missed its
+// quarantine (dead at an emergency promote); its agent connects within
+// seconds of a check of it ("Periksa sekarang", which spends CheckNow's 10 s
+// slot), and the quarantine goes out without waiting.
+func TestE2EPendingQuarantineSentRightAfterACheck(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	m.agent.stop(t)
+	killMySQL(t, m.inst)
+	for _, n := range []*e2eNode{ra, rb} {
+		waitStatus(t, e.p, n.srv(), healthmon.StatusDisconnected)
+	}
+	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	if job := waitJob(t, e.p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
+		t.Fatalf("emergency promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	restartMySQL(t, m.inst)
+	if err := e.p.Monitor.CheckNow(context.Background(), m.srv()); err == nil {
+		t.Fatal("a check of a disconnected agent succeeded")
+	}
+	m.agent.start(t)
+	waitForWithin(t, 30*time.Second, "the pending quarantine right after a check", func() bool {
+		return globalVar(t, m.db, "super_read_only") == "ON" && readPin(t, m.agent.dir, "role") == "quarantined"
+	})
 	wantQuarantineOnDisk(t, m)
 }
 
 // TestE2EReturnedNewMasterDeadNeverQuarantined: the old master is put back
 // while the new master is dead, as an admin restoring it on purpose: the
-// panel only says so, also after the new master returns.
+// panel only warns, also after the new master returns.
 func TestE2EReturnedNewMasterDeadNeverQuarantined(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
@@ -145,21 +210,11 @@ func TestE2EReturnedNewMasterDeadNeverQuarantined(t *testing.T) {
 	restore()
 	waitForWithin(t, e2eWait, "master_returned saying the panel will not try", func() bool {
 		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
-		return open && strings.Contains(a.Message, "panel tidak akan mencobanya sendiri lagi")
+		return open && strings.Contains(a.Message, "Panel tidak menguncinya sendiri")
 	})
 	restartMySQL(t, ra.inst)
 	ra.agent.start(t)
-	// Several rounds of the panel.
-	time.Sleep(45 * time.Second)
-	if v := globalVar(t, m.db, "super_read_only"); v != "OFF" {
-		t.Fatalf("super_read_only = %s: the panel locked the server by itself", v)
-	}
-	if role := readPin(t, m.agent.dir, "role"); role != "master" {
-		t.Fatalf("role pin = %q, want master", role)
-	}
-	if strings.Contains(e.logs.String(), "quarantine sent again") {
-		t.Fatal("the panel sent a quarantine by itself")
-	}
+	e.leftWritable(t, m)
 }
 
 // TestE2ERootReopenedOldMasterLeftAlone: root opens the quarantined old
@@ -178,7 +233,7 @@ func TestE2ERootReopenedOldMasterLeftAlone(t *testing.T) {
 	waitVar(t, m.db, "super_read_only", "OFF")
 	waitForWithin(t, e2eWait, "master_returned saying root opened it", func() bool {
 		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
-		return open && strings.Contains(a.Message, "mencatat root membukanya")
+		return open && strings.Contains(a.Message, "dibuka dengan sengaja oleh root")
 	})
 	// Several rounds of the panel.
 	time.Sleep(30 * time.Second)
@@ -218,11 +273,7 @@ func TestE2ERootReopenedOldMasterLeftAlone(t *testing.T) {
 	if page := e.ui.get("/servers/" + id); !strings.Contains(page, `action="/servers/`+id+`/requarantine"`) {
 		t.Fatalf("no Pasang karantina lagi button:\n%s", pageText(page))
 	}
-	loc = e.ui.postRedirect("/servers/"+id+"/requarantine",
-		url.Values{"confirm_token": {e.ui.confirmToken(web.ActRequarantine, "server", m.srv())}})
-	if loc != "/servers/"+id+"?pesan=karantina-terpasang" {
-		t.Fatalf("Pasang karantina lagi redirected to %q", loc)
-	}
+	e.pressRequarantine(t, m)
 	waitVar(t, m.db, "super_read_only", "ON")
 	if _, err := m.db.Exec("INSERT INTO a.t VALUES (999, 'tidak-boleh')"); err == nil || !strings.Contains(err.Error(), "1290") {
 		t.Fatalf("a write after the button = %v, want refused", err)

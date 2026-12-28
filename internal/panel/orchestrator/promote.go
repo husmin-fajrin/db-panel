@@ -2268,6 +2268,13 @@ func (r *Runner) ConfirmCutover(topologyID int64) (warning string, err error) {
 				"Selama belum dikarantina, aplikasi yang belum dialihkan bisa menulis ke sana: pastikan tidak ada aplikasi "+
 				"yang menulis ke server itu, dan jangan hidupkan MySQL-nya selama agent-nya tidak tersambung.",
 				r.nameOf(prom.OldMasterServerID))
+			if v, ok := r.view(prom.OldMasterServerID); ok && monitor.HoldsPending(v.Snap, v.ReceivedAt, prom) {
+				// P842.
+				warning = fmt.Sprintf("Master lama %s belum dikarantina: agent-nya melaporkan root membuka server itu "+
+					"sesudah promote selesai, jadi panel tidak mengirim karantina ke sana selama laporan itu. Pastikan "+
+					"aplikasi hanya menulis ke satu server; bila server itu harus dikunci, tekan \"Pasang karantina lagi\" di "+
+					"halaman server itu.", r.nameOf(prom.OldMasterServerID))
+			}
 		}
 	case !errors.Is(err, store.ErrNotFound):
 		return "", err

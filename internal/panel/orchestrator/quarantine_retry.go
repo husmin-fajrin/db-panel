@@ -126,11 +126,8 @@ func (r *Runner) pendingQuarantine(serverID int64) (send func(ctx context.Contex
 func (r *Runner) sendPendingQuarantine(serverID int64) bool {
 	unlock := r.lockTarget(serverID)
 	defer unlock()
-	// A report asked for now: it says whether the server's agent already has
-	// this quarantine, and whether root opened the server since the promote.
-	v, fresh := r.freshReport(serverID)
 	send, ok := r.pendingQuarantine(serverID)
-	if !ok || !fresh || r.holdsForRelease(serverID, v) {
+	if !ok || r.holdPending(serverID) {
 		return false
 	}
 	// The quarantine goes out as it always did, with no question. When the
@@ -149,36 +146,24 @@ func (r *Runner) sendPendingQuarantine(serverID int64) bool {
 	return true
 }
 
-// freshReport asks serverID's agent for a report and returns it; false when
-// none came.
-func (r *Runner) freshReport(serverID int64) (monitor.View, bool) {
-	if r.d.Health == nil {
-		return monitor.View{}, false
-	}
-	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
-	defer cancel()
-	asked := r.now()
-	if err := r.d.Health.CheckNow(ctx, serverID); err != nil {
-		r.log.Debug("pending quarantine waits for a report", "server_id", serverID, "err", logErr(err))
-		return monitor.View{}, false
-	}
-	v, live := r.liveView(serverID)
-	return v, live && (v.ArrivedAt.IsZero() || !v.ArrivedAt.Before(asked))
-}
-
-// holdsForRelease reports whether the report v keeps the pending quarantine
-// back: root opened the server since its promote, or the agent cannot say.
-// An agent that knows nothing of the records holds nothing back.
-func (r *Runner) holdsForRelease(serverID int64, v monitor.View) bool {
-	if v.Snap.QuarantineRecords == "" {
+// holdPending reports whether serverID's pending quarantine is held back:
+// the report the panel already holds shows root opened it after the promote
+// finished (monitor.HoldsPending). No report is asked for, and anything less
+// holds nothing back. A held server has master_returned and its button,
+// unless that release was acknowledged.
+func (r *Runner) holdPending(serverID int64) bool {
+	v, ok := r.view(serverID)
+	if !ok {
 		return false
 	}
 	prom, err := r.d.Store.PromotionByOldMaster(serverID)
-	if err != nil {
-		return true
+	if err != nil || !QuarantinePending(prom) || !monitor.HoldsPending(v.Snap, v.ReceivedAt, prom) {
+		return false
 	}
-	return v.Snap.QuarantineRecords != proto.QuarantineRecordsOK ||
-		monitor.ReleasedSince(v.Snap, v.ReceivedAt, prom)
+	if rec, ok := OldMasterRecord(prom); !ok || rec.Acked != releaseKey(v.Snap) {
+		r.tellReturned(serverID, prom, v, false)
+	}
+	return true
 }
 
 // quarantineDue is the round's schedule of one server: the next send is
@@ -323,7 +308,7 @@ func (r *Runner) quarantineRetryPass() {
 			continue
 		}
 		owed[srv.ID] = true
-		if !r.d.Hub.IsOnline(srv.ID) || !r.claimRetry(srv.ID, now) {
+		if !r.d.Hub.IsOnline(srv.ID) || r.holdPending(srv.ID) || !r.claimRetry(srv.ID, now) {
 			continue
 		}
 		r.mu.Lock()

@@ -256,6 +256,7 @@ type cutoverPage struct {
 	// unknown).
 	WritePause        string
 	QuarantinePending bool
+	QuarantineHeld    bool // pending and held back (monitor.HoldsPending)
 	OldConns          connectionsView
 	NewConns          connectionsView
 	EveryMS           int
@@ -292,6 +293,9 @@ func (a *app) renderCutover(w http.ResponseWriter, r *http.Request, status int, 
 		p.Promotion = &prom
 		p.Planned = prom.Mode == proto.PromotePlanned
 		p.QuarantinePending = orchestrator.QuarantinePending(prom)
+		if v, ok := a.Monitor.View(prom.OldMasterServerID); ok && p.QuarantinePending {
+			p.QuarantineHeld = monitor.HoldsPending(v.Snap, v.ReceivedAt, prom)
+		}
 		if p.Planned && prom.LockAt != nil && prom.FinishedAt != nil {
 			p.WritePause = fmtDuration(int64(prom.FinishedAt.Sub(*prom.LockAt).Seconds()))
 		}
@@ -630,8 +634,17 @@ func (a *app) oldMasterViews(ctx context.Context, srv store.Server, p *serverDet
 		box.Requarantine = broken && p.Online && !box.QuarantinePending && v.Snap.PinError == "" &&
 			v.Snap.RolePin != store.RoleReplica && v.Snap.RolePin != store.RoleUnassigned
 		released := monitor.ReleasedSince(v.Snap, v.ReceivedAt, prom)
+		if box.QuarantinePending {
+			// Held back: it goes only by the button.
+			released = monitor.HoldsPending(v.Snap, v.ReceivedAt, prom)
+			if released {
+				box.QuarantineAttempt = ""
+				box.Requarantine = p.Online && v.Snap.PinError == "" && v.Snap.RolePin != store.RoleReplica &&
+					v.Snap.RolePin != store.RoleUnassigned
+			}
+		}
 		box.RootReleased = box.Requarantine && released
-		box.OpenByRoot = broken && released && p.Online && !box.QuarantinePending
+		box.OpenByRoot = broken && released && p.Online
 		box.NotHeld = broken
 	}
 	switch _, err := a.Store.GetOpenAlert(monitor.KindMasterReturned, srv.ID); {

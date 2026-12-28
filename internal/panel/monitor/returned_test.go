@@ -270,27 +270,70 @@ func TestReportOlderThanTheSendIgnored(t *testing.T) {
 	}
 }
 
-// TestPendingQuarantineRootReleased: a pending quarantine the panel holds
-// back because root opened the server says so.
+// TestPendingQuarantineRootReleased: a pending quarantine is said to be
+// held back only for a readable release made after the promote finished,
+// also with the agent away; otherwise the pending texts stay.
 func TestPendingQuarantineRootReleased(t *testing.T) {
-	r := newRig(t)
-	mID, pid, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
-	p, err := r.st.GetPromotion(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.ReplicasJSON = `[{"server_id":` + strconv.FormatInt(mID, 10) + `,"role":"old_master","state":"quarantine_pending"}]`
-	if err := r.st.UpdatePromotion(p); err != nil {
-		t.Fatal(err)
-	}
-	r.clk.Add(time.Minute)
-	ma.setSnap(func(s *proto.HealthSnapshot) {
-		s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
-		s.QuarantineRecords, s.RootRelease = "ok", "unknown"
-	})
-	ma.send()
-	r.m.tick()
-	if st := r.view(mID).Status; st.Severity != SevCrit || !strings.Contains(st.Detail, "tidak dikirim") {
-		t.Fatalf("status = %+v", st)
+	for name, c := range map[string]struct {
+		age        time.Duration // of the release
+		records    string
+		unfinished bool
+		held       bool
+	}{
+		"after the promote":  {time.Minute, "ok", false, true},
+		"before it finished": {time.Hour, "ok", false, false},
+		"promote unfinished": {time.Minute, "ok", true, false},
+		"records unreadable": {time.Minute, "unreadable", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			mID, pid, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+			p, err := r.st.GetPromotion(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finished := r.clk.Now()
+			if !c.unfinished {
+				p.FinishedAt = &finished
+			}
+			p.ReplicasJSON = `[{"server_id":` + strconv.FormatInt(mID, 10) + `,"role":"old_master","state":"quarantine_pending"}]`
+			if err := r.st.UpdatePromotion(p); err != nil {
+				t.Fatal(err)
+			}
+			r.clk.Add(10 * time.Minute)
+			ma.setSnap(func(s *proto.HealthSnapshot) {
+				s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
+				s.ClockUnixMS = r.clk.Now().UnixMilli()
+				s.QuarantineRecords, s.RootRelease, s.RootReleaseAt = c.records, "unknown", r.clk.Now().Add(-c.age).Unix()
+			})
+			ma.send()
+			r.m.tick()
+			check := func() {
+				t.Helper()
+				st := r.view(mID).Status
+				topo, err := r.st.GetTopology(p.TopologyID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.m.mu.Lock()
+				partial := r.m.partialMessage(topo, p)
+				r.m.mu.Unlock()
+				if c.held {
+					if st.Severity != SevCrit || st.Detail != textPendingReleasedStatus ||
+						strings.Contains(partial, "belum terjangkau") || !strings.Contains(partial, "membukanya") {
+						t.Fatalf("status = %+v, partial %q", st, partial)
+					}
+				} else if st.Detail != DeriveQuarantined(true).Detail || !strings.Contains(partial, "belum terjangkau") {
+					t.Fatalf("status = %+v, partial %q; want the pending texts", st, partial)
+				}
+			}
+			check()
+			ma.detach()
+			r.clk.Add(10 * time.Minute)
+			r.m.tick()
+			if c.held {
+				check()
+			}
+		})
 	}
 }

@@ -46,6 +46,28 @@ func ReleasedSince(snap *proto.HealthSnapshot, received time.Time, prom store.Pr
 	return age <= received.Sub(prom.StartedAt)+releaseSlack
 }
 
+// HoldsPending reports whether snap, received at received, positively shows
+// that root opened the server after prom finished. Only then is a quarantine
+// never delivered held back. An unlock-master during a promote not finished,
+// which the panel itself may advise, does not count; neither does anything
+// unreadable or of unknown time.
+func HoldsPending(snap *proto.HealthSnapshot, received time.Time, prom store.Promotion) bool {
+	if snap == nil || prom.FinishedAt == nil || snap.QuarantineRecords != proto.QuarantineRecordsOK ||
+		snap.RootRelease == "" || snap.RootReleaseAt == 0 || snap.ClockUnixMS == 0 {
+		return false
+	}
+	age := time.Duration(snap.ClockUnixMS/1000-snap.RootReleaseAt) * time.Second
+	// Both sides are whole seconds: a release at the edge does not count.
+	return age < received.Sub(*prom.FinishedAt)-time.Second
+}
+
+// holdsPending is HoldsPending of the last report held of p's old master. The
+// caller holds mu.
+func (m *Monitor) holdsPending(p store.Promotion) bool {
+	s := m.servers[p.OldMasterServerID]
+	return s != nil && HoldsPending(s.snap, s.receivedAt, p)
+}
+
 // QuarantineReading reads a report of a quarantined server. broken: it shows
 // the role pin master, or MySQL up and not fully read-only. locked: it shows
 // MySQL fully read-only under a quarantined pin ("" from an agent without
@@ -71,9 +93,9 @@ const (
 	// textReleasedStatus is P820.
 	textReleasedStatus = "Master lama setelah promote, terbuka: root membukanya dengan sengaja dan panel tidak " +
 		"menguncinya; pastikan aplikasi hanya menulis ke satu server"
-	// textPendingReleasedStatus is P821.
-	textPendingReleasedStatus = "Master lama setelah promote, dibuka root dengan sengaja; karantina yang tertunda tidak " +
-		"dikirim ke sana"
+	// textPendingReleasedStatus is P835.
+	textPendingReleasedStatus = "Master lama setelah promote yang belum dikarantina, dibuka root dengan sengaja; " +
+		"karantinanya tidak dikirim selama agent melaporkan pembukaan itu"
 	// textUnknownStatus is P822.
 	textUnknownStatus = "Master lama setelah promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui"
 	// textOtherPinStatus is P773, before the pinned role and textOtherPinStatusEnd.
@@ -109,9 +131,9 @@ var (
 		Advice: "Pastikan aplikasi hanya menulis ke satu server",
 	}
 	expPendingReleased = Explanation{
-		// P825.
-		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Root membukanya dengan sengaja, " +
-			"jadi panel tidak mengirim karantina ke sana.",
+		// P836.
+		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Agent-nya melaporkan root " +
+			"membukanya dengan sengaja sesudah promote selesai; selama laporan itu, panel tidak mengirim karantina ke sana.",
 		// P826.
 		Advice: "Bila server ini harus dikunci, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu " +
 			"sudo dbpanel agent set-source dengan alamat dan port master baru",
@@ -182,13 +204,15 @@ func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fro
 	st := DeriveQuarantined(s.quarantinePending)
 	snap := m.reportOf(s, now, fromReport)
 	current := snap != nil && !s.receivedAt.Before(s.quarantinedAt)
-	released := current && ReleasedSince(snap, s.receivedAt, s.promotion)
 	if s.quarantinePending {
-		if released {
+		// The last report held, as the send itself judges it: also with the
+		// agent away.
+		if HoldsPending(s.snap, s.receivedAt, s.promotion) {
 			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: textPendingReleasedStatus}
 		}
 		return st
 	}
+	released := current && ReleasedSince(snap, s.receivedAt, s.promotion)
 	if !current {
 		if m.lastReadOpen(id, s) {
 			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: textUnknownStatus}

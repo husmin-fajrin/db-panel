@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +76,7 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 		f(&s)
 		return s
 	}
-	const none, alert, send = "nothing", "alert", "alert and send"
+	const none, alert, send = "nothing", "alert", "alert, restored"
 	for name, c := range map[string]struct {
 		snap     func(promotion string) proto.HealthSnapshot
 		recorded bool
@@ -131,12 +130,8 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 			g.reports(clk, g.m.id, c.snap(monitor.PromotionID(g.promotion())))
 			pass(e)
 			pass(e)
-			want := 0
-			if c.want == send {
-				want = 1
-			}
-			if n := g.sends() - before; n != want {
-				t.Fatalf("mysql.quarantine sent %d times, want %d", n, want)
+			if n := g.sends() - before; n != 0 {
+				t.Fatalf("mysql.quarantine sent %d times, want never", n)
 			}
 			if g.pending() {
 				t.Fatal("the delivered record was downgraded")
@@ -149,20 +144,12 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 				return
 			}
 			for _, part := range []string{"db-master", textReturnedWrites, "jangan kunci"} {
-				if !strings.Contains(msg, part) && !(c.want == send && part == "jangan kunci") {
+				if !strings.Contains(msg, part) {
 					t.Fatalf("alert %q lacks %q", msg, part)
 				}
 			}
-			if c.want == send {
-				var p proto.QuarantineParams
-				g.m.params("mysql.quarantine", &p)
-				if !p.Automatic || p.PromotionID != monitor.PromotionID(g.promotion()) || p.NewMaster.Host != "10.0.0.2" {
-					t.Fatalf("sent %+v, want automatic, this promotion, the current master", p)
-				}
-				if !slices.ContainsFunc(e.alerts.returned, func(m string) bool { return strings.Contains(m, textReturnedAuto) }) {
-					t.Fatalf("alerts %q do not say the panel locked it itself", e.alerts.returned)
-				}
-				return
+			if got := strings.Contains(msg, textReturnedRestored); got != (c.want == send) {
+				t.Fatalf("alert %q; says restored = %v, want %v", msg, got, c.want == send)
 			}
 			released := c.snap("").RootRelease != ""
 			if got := strings.Contains(msg, textReturnedReleased); got != released {
@@ -202,101 +189,42 @@ func (g *promoteRig) endEpisode() {
 	}
 }
 
-// TestReturnedNewMasterNotSeenNeverSent: the old master comes back while the
-// new one is not seen alive and writable (the case of an admin restoring the
-// snapshot on purpose): the panel never sends by itself, also after the new
-// master returns and after a restart.
-func TestReturnedNewMasterNotSeenNeverSent(t *testing.T) {
-	for name, newMaster := range map[string]func(g *promoteRig, clk *retryClock){
-		"no report":    func(g *promoteRig, _ *retryClock) { g.h.answer(g.c.id, nil) },
-		"disconnected": func(g *promoteRig, _ *retryClock) { g.offline(g.c) },
-		"read-only": func(g *promoteRig, _ *retryClock) {
-			g.h.answer(g.c.id, &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", ReadOnly: true, SuperReadOnly: true})
-		},
-		"MySQL down": func(g *promoteRig, _ *retryClock) { g.h.answer(g.c.id, &proto.HealthSnapshot{RolePin: "master"}) },
+// TestReturnedNeverSentByItself: the panel never sends the quarantine of a
+// returned master by itself: not on proof, not when the new master is seen
+// alive, not after a restart, and not when the panel first sees the return
+// after the new master is back. It spends and records no attempt, and says
+// that it only warns.
+func TestReturnedNeverSentByItself(t *testing.T) {
+	for name, newMaster := range map[string]func(g *promoteRig){
+		"new master alive at the first sight": func(*promoteRig) {},
+		"new master dead":                     func(g *promoteRig) { g.h.answer(g.c.id, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, clk := returnedRig(t, true)
 			before := g.sends()
-			newMaster(g, clk)
-			g.reports(clk, g.m.id, backSnap)
-			pass(g.e)
-			g.c.attach()
+			newMaster(g)
+			restart(g.e)
+			g.looks(clk, backSnap)
 			g.h.answer(g.c.id, &masterSnap)
 			g.looks(clk, backSnap)
 			if n := g.sends() - before; n != 0 {
 				t.Fatalf("sent %d times, want never", n)
 			}
+			if rec := g.oldMasterRecord(); rec.AutoEpisode != "" || rec.AutoOutcome != "" {
+				t.Fatalf("an attempt is on record: %+v", rec)
+			}
 			msg := g.e.alerts.lastReturned()
-			for _, part := range []string{textReturnedNotAlive[:30], "tidak akan mencobanya", "jangan kunci"} {
+			for _, part := range []string{textReturnedNeverAuto, textReturnedRestored, textReturnedButton, "jangan kunci"} {
 				if !strings.Contains(msg, part) {
 					t.Fatalf("alert %q lacks %q", msg, part)
 				}
 			}
+			for _, part := range []string{textReturnedAuto, "mencoba", textReturnedReleased} {
+				if strings.Contains(msg, part) {
+					t.Fatalf("alert %q has %q", msg, part)
+				}
+			}
 		})
-	}
-}
-
-// TestReturnedOneAttemptPerEpisode: a refused send is not repeated, the
-// delivery stays on record and the alert shows the agent's words; the next
-// episode, after the alert ended, has its own single attempt.
-func TestReturnedOneAttemptPerEpisode(t *testing.T) {
-	g, clk := returnedRig(t, true)
-	record := g.oldMasterRecord()
-	g.m.fail("mysql.quarantine", "server ini sudah dikarantina mengikuti sumber lain")
-	before := g.sends()
-	g.looks(clk, backSnap)
-	if n := g.sends() - before; n != 1 {
-		t.Fatalf("sent %d times, want once", n)
-	}
-	if got := g.oldMasterRecord(); got.State != record.State || got.Detail != record.Detail || got.Refused != record.Refused ||
-		!got.Recorded {
-		t.Fatalf("record = %+v, want unchanged %+v", got, record)
-	}
-	msg := g.e.alerts.lastReturned()
-	for _, part := range []string{"mengikuti sumber lain", "tidak akan mencoba lagi", "set-role quarantined", "set-source 10.0.0.2:3306"} {
-		if !strings.Contains(msg, part) {
-			t.Fatalf("alert %q lacks %q", msg, part)
-		}
-	}
-	g.looks(clk, lockedSnap)
-	g.endEpisode()
-	g.looks(clk, backSnap)
-	if n := g.sends() - before; n != 2 {
-		t.Fatalf("sent %d times after a second episode, want 2", n)
-	}
-}
-
-// TestReturnedOpenedAgainAfterTheOneSend: within one episode a server the
-// panel locked and that opens again is not locked again.
-func TestReturnedOpenedAgainAfterTheOneSend(t *testing.T) {
-	g, clk := returnedRig(t, true)
-	before := g.sends()
-	g.looks(clk, backSnap)
-	if n := g.sends() - before; n != 1 {
-		t.Fatalf("sent %d times, want once", n)
-	}
-	if msg := g.e.alerts.lastReturned(); !strings.Contains(msg, "tidak akan mencoba lagi") || strings.Contains(msg, textReturnedAuto) {
-		t.Fatalf("alert %q", msg)
-	}
-}
-
-// TestReturnedNoAttemptAfterOtherFirstReport: an episode whose first open
-// report is not proof has no automatic send, so that "jangan kunci" stays
-// true.
-func TestReturnedNoAttemptAfterOtherFirstReport(t *testing.T) {
-	g, clk := returnedRig(t, true)
-	before := g.sends()
-	unreadable := backSnap
-	unreadable.QuarantineRecords = proto.QuarantineRecordsUnreadable
-	g.reports(clk, g.m.id, unreadable)
-	pass(g.e)
-	g.looks(clk, backSnap)
-	if n := g.sends() - before; n != 0 {
-		t.Fatalf("sent %d times, want never", n)
-	}
-	if msg := g.e.alerts.lastReturned(); !strings.Contains(msg, "tidak akan menguncinya sendiri") {
-		t.Fatalf("alert %q", msg)
 	}
 }
 
@@ -539,41 +467,115 @@ func releasedSnap(clk *retryClock, ago time.Duration) proto.HealthSnapshot {
 	return s
 }
 
-// TestPendingQuarantineAndRootRelease (I1): the pending round waits for a
-// fresh report and never sends to a server root released since the promote.
-func TestPendingQuarantineAndRootRelease(t *testing.T) {
-	for name, c := range map[string]struct {
-		snap func(clk *retryClock) *proto.HealthSnapshot
-		sent int
-	}{
-		"released since the promote": {func(clk *retryClock) *proto.HealthSnapshot { s := releasedSnap(clk, 0); return &s }, 0},
-		"released before it":         {func(clk *retryClock) *proto.HealthSnapshot { s := releasedSnap(clk, 100*24*time.Hour); return &s }, 1},
-		"not released":               {func(*retryClock) *proto.HealthSnapshot { return &backSnap }, 1},
-		"records unreadable": {func(*retryClock) *proto.HealthSnapshot {
-			s := backSnap
+// pendingAt is pendingRig with a promote that ran from 50 to 10 minutes ago.
+func pendingAt(t *testing.T) (*promoteRig, *retryClock) {
+	t.Helper()
+	clk := &retryClock{}
+	g := pendingRig(t, clk)
+	clk.advance(time.Hour)
+	p := g.promotion()
+	finished := clk.Now().Add(-10 * time.Minute)
+	p.StartedAt, p.FinishedAt = clk.Now().Add(-50*time.Minute), &finished
+	if err := g.e.st.UpdatePromotion(p); err != nil {
+		t.Fatal(err)
+	}
+	g.e.alerts.st = g.e.st
+	g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true, Recorded: true})
+	return g, clk
+}
+
+func (g *promoteRig) checksOf(id int64) int {
+	g.h.mu.Lock()
+	defer g.h.mu.Unlock()
+	n := 0
+	for _, c := range g.h.checks {
+		if c == id {
+			n++
+		}
+	}
+	return n
+}
+
+// TestPendingQuarantineSentAtEveryConnect (N1, N2): a quarantine never
+// delivered goes out at once when the agent connects, without asking for a
+// report, whatever the reports say short of a release after the promote.
+func TestPendingQuarantineSentAtEveryConnect(t *testing.T) {
+	released := func(ago time.Duration) func(*retryClock) *proto.HealthSnapshot {
+		return func(clk *retryClock) *proto.HealthSnapshot { s := releasedSnap(clk, ago); return &s }
+	}
+	for name, snap := range map[string]func(*retryClock) *proto.HealthSnapshot{
+		// CheckNow refused: a reconnect within 10 s, "Periksa sekarang".
+		"no report, CheckNow refused": func(*retryClock) *proto.HealthSnapshot { return nil },
+		"old agent":                   func(*retryClock) *proto.HealthSnapshot { return &masterSnap },
+		"records unreadable": func(clk *retryClock) *proto.HealthSnapshot {
+			s := releasedSnap(clk, 0)
 			s.QuarantineRecords = proto.QuarantineRecordsUnreadable
 			return &s
-		}, 0},
-		"no fresh report": {func(*retryClock) *proto.HealthSnapshot { return nil }, 0},
-		"old agent":       {func(*retryClock) *proto.HealthSnapshot { return &masterSnap }, 1},
+		},
+		"released during the unfinished promote": released(30 * time.Minute),
+		"released, time unknown": func(clk *retryClock) *proto.HealthSnapshot {
+			s := releasedSnap(clk, 0)
+			s.RootReleaseAt = 0
+			return &s
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			clk := &retryClock{}
-			g := pendingRig(t, clk)
-			g.h.answer(g.m.id, c.snap(clk))
-			g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true})
-			before := g.sends()
+			g, clk := pendingAt(t)
+			if s := snap(clk); s != nil {
+				g.reports(clk, g.m.id, *s)
+			} else {
+				g.h.answer(g.m.id, nil)
+			}
+			before, checks := g.sends(), g.checksOf(g.m.id)
 			g.m.attach()
 			g.e.r.OnOnline(g.m.id)
-			g.e.r.sendPendingQuarantine(g.m.id)
-			if c.sent == 1 {
-				g.e.waitFor("sent", func() bool { return !g.pending() })
-			}
-			time.Sleep(50 * time.Millisecond)
-			if n := g.sends() - before; n != c.sent {
-				t.Fatalf("sent %d times, want %d", n, c.sent)
+			g.e.waitFor("sent", func() bool { return g.sends() == before+1 && !g.pending() })
+			if n := g.checksOf(g.m.id) - checks; n != 0 {
+				t.Fatalf("asked for %d reports before the send", n)
 			}
 		})
+	}
+}
+
+// TestPendingQuarantineHeldAfterRelease (N1): root opened the server after
+// the promote finished: the pending quarantine is not sent, the alert says
+// so and offers the button, which sends it.
+func TestPendingQuarantineHeldAfterRelease(t *testing.T) {
+	g, clk := pendingAt(t)
+	e, ctx := g.e, context.Background()
+	g.reports(clk, g.m.id, releasedSnap(clk, time.Minute))
+	before := g.sends()
+	g.m.attach()
+	g.e.r.OnOnline(g.m.id)
+	pass(e)
+	clk.advance(time.Hour)
+	pass(e)
+	time.Sleep(50 * time.Millisecond)
+	if n := g.sends() - before; n != 0 || !g.pending() {
+		t.Fatalf("sent %d times, pending %v", n, g.pending())
+	}
+	msg := e.alerts.lastReturned()
+	for _, part := range []string{"belum dikarantina", textReturnedReleased, "Pasang karantina lagi", "jangan kunci"} {
+		if !strings.Contains(msg, part) {
+			t.Fatalf("alert %q lacks %q", msg, part)
+		}
+	}
+	if strings.Contains(msg, "sudah dikarantina") || strings.Contains(msg, textReturnedNeverAuto) {
+		t.Fatalf("alert %q is false for a pending quarantine", msg)
+	}
+	if err := e.r.AcknowledgeOpen(ctx, g.m.id); err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.alerts.returned)
+	pass(e)
+	if len(e.alerts.returned) != n {
+		t.Fatalf("alert back after the acknowledgement: %q", e.alerts.lastReturned())
+	}
+	if _, err := e.r.RequarantineOldMaster(ctx, g.m.id); err != nil {
+		t.Fatal(err)
+	}
+	if g.sends()-before != 1 || g.pending() {
+		t.Fatalf("the button: %d sends, pending %v", g.sends()-before, g.pending())
 	}
 }
 
@@ -656,5 +658,26 @@ func TestReturnedExitsNamed(t *testing.T) {
 				t.Fatalf("alert %q names delete = %v, want %v", msg, got, c.deletes)
 			}
 		})
+	}
+}
+
+// TestPendingQuarantineHeldTexts: what the delete refusal and the cutover
+// warning say of a pending quarantine held back is true.
+func TestPendingQuarantineHeldTexts(t *testing.T) {
+	g, clk := pendingAt(t)
+	e, ctx := g.e, context.Background()
+	g.reports(clk, g.m.id, releasedSnap(clk, time.Minute))
+	warning, err := e.r.ConfirmCutover(g.promotion().TopologyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.r.DeleteServer(ctx, g.m.id)
+	if !errors.Is(err, ErrQuarantinePending) {
+		t.Fatalf("delete = %v", err)
+	}
+	for _, text := range []string{warning, err.Error()} {
+		if strings.Contains(text, "terjangkau") || !strings.Contains(text, "root membuka") {
+			t.Fatalf("text %q blames the agent or does not say root opened it", text)
+		}
 	}
 }

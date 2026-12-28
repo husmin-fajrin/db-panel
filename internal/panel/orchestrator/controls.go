@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -590,6 +591,11 @@ var (
 	ErrQuarantinePending = errors.New("master lama ini belum dikarantina karena agent-nya belum terjangkau atau " +
 		"menolak karantina; " + // P804
 		"hapus hanya bila server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)")
+	// ErrQuarantineHeld is ErrQuarantinePending while the quarantine is held
+	// back because root opened the server (holdPending).
+	ErrQuarantineHeld error = heldPending("master lama ini belum dikarantina karena agent-nya melaporkan root " +
+		"membukanya sesudah promote selesai; tekan \"Pasang karantina lagi\" bila harus dikunci, atau hapus hanya bila " +
+		"server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)") // P841
 	// ErrNotQuarantinePending: DeleteUnquarantined of a server whose
 	// quarantine is not pending (not a quarantined old master, or one
 	// whose quarantine reached it).
@@ -676,6 +682,9 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool, hold promot
 		pending := err == nil && QuarantinePending(prom)
 		switch {
 		case pending && !unquarantined:
+			if v, ok := r.view(serverID); ok && monitor.HoldsPending(v.Snap, v.ReceivedAt, prom) {
+				return ErrQuarantineHeld
+			}
 			return ErrQuarantinePending
 		case !pending && unquarantined:
 			return ErrNotQuarantinePending
@@ -910,3 +919,9 @@ func (r *Runner) cancelAgentCopy(ctx context.Context, serverID int64) {
 	}
 	r.log.Info("agent copy canceled", "job", j.ID, "agent_job", st.AgentJobID, "server_id", agent)
 }
+
+// heldPending is ErrQuarantinePending worded for a quarantine held back.
+type heldPending string
+
+func (e heldPending) Error() string        { return string(e) }
+func (e heldPending) Is(target error) bool { return target == ErrQuarantinePending }
