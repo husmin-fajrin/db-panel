@@ -39,7 +39,7 @@ var listedWritable = mysql.PeerState{Reachable: true, GTIDExecuted: thirdServerS
 // candidate checks accept.
 func (r *lockRig) noOwnTx() {
 	r.t.Helper()
-	execAll(r.t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "RESET MASTER",
+	execAll(r.t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", resetStatement(r.t, r.db),
 		"SET GLOBAL gtid_purged = '"+thirdServerSet+"'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
 	if set := strings.TrimSpace(gtidExecuted(r.t, r.db)); set != thirdServerSet {
 		r.t.Fatalf("master gtid_executed = %q after RESET MASTER, want %q", set, thirdServerSet)

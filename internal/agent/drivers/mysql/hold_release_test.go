@@ -524,7 +524,7 @@ func TestReleaseHoldMatrix(t *testing.T) {
 // too (P171).
 func TestReleaseHoldOwnSetEmpty(t *testing.T) {
 	h := newHeldOne(t, promotingSource)
-	execAll(t, h.db, "SET GLOBAL super_read_only = OFF", "RESET MASTER", "SET GLOBAL super_read_only = ON")
+	execAll(t, h.db, "SET GLOBAL super_read_only = OFF", resetStatement(t, h.db), "SET GLOBAL super_read_only = ON")
 	bh := pinFile(t, h.dir, mysql.HoldFile)
 	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
 		return mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-3"}

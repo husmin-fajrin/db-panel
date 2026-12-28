@@ -628,7 +628,7 @@ func TestMasterSignRealMysqld(t *testing.T) {
 	t.Cleanup(mysql.SetReadPeer(mysql.ReadPeer))
 	t.Cleanup(mysql.SetReadPeerSign(mysql.ReadPeerSign))
 	// The candidate holds nothing but the master's transactions.
-	execAll(t, cdb, "RESET MASTER")
+	execAll(t, cdb, resetStatement(t, cdb))
 	r.asReplica(cinst)
 	execAll(t, cdb, "SET GLOBAL super_read_only = ON")
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {

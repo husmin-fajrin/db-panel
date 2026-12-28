@@ -835,7 +835,7 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(vc(t, r.d.Host, cand))
-	execAll(t, odb, "RESET MASTER", "SET GLOBAL gtid_purged = '"+r.uuid+":1-3'")
+	execAll(t, odb, resetStatement(t, odb), "SET GLOBAL gtid_purged = '"+r.uuid+":1-3'")
 	r.tick(0)
 	r.tick(time.Minute)
 	if sro, ro := readOnly(t, r.db); !sro || !ro {

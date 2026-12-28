@@ -79,6 +79,21 @@ func wantCheck(t *testing.T, res proto.PreflightResult, id, status string) proto
 	return c
 }
 
+// resetStatement is the statement this server takes to clear its binary logs
+// and GTID history (RESET MASTER is gone in newer releases).
+func resetStatement(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var v string
+	if err := db.QueryRow("SELECT @@version").Scan(&v); err != nil {
+		t.Fatalf("read the version: %v", err)
+	}
+	d, err := mysql.ParseVersion(v)
+	if err != nil {
+		t.Fatalf("version %q: %v", v, err)
+	}
+	return d.ResetBinaryLogs()
+}
+
 func execAll(t *testing.T, db *sql.DB, qs ...string) {
 	t.Helper()
 	for _, q := range qs {

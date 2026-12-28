@@ -539,7 +539,7 @@ func TestOpenMasterLeavingRealMysqld(t *testing.T) {
 	r := newLockRig(t, key)
 	t.Cleanup(mysql.SetReadPeer(mysql.ReadPeer))
 	t.Cleanup(mysql.SetReadPeerSign(mysql.ReadPeerSign))
-	execAll(t, cdb, "RESET MASTER")
+	execAll(t, cdb, resetStatement(t, cdb))
 	r.asReplica(cinst)
 	execAll(t, cdb, "SET PERSIST super_read_only = ON", "SET PERSIST read_only = ON")
 	ca := newPinRig(t, cinst.Host(), pinDir(t, "replica", "127.0.0.1:3399"))
