@@ -211,8 +211,9 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
-	const unsavedThird = keptThird + " Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server itu sebelum " +
-		"Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
+	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
+		"jangan mulai ulang MySQL di server itu sebelum Ulangi berhasil, karena sertifikat lama (bisa yang sudah habis " +
+		"masa berlakunya) bisa dipakai lagi."
 	for name, c := range map[string]struct{ agent, want string }{
 		"refused": {rolledBack, want(label+rolledBack,
 			"Data dan sertifikat lama tidak berubah, dan master tetap dipakai seperti sebelumnya.")},
@@ -220,6 +221,7 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 			"Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.")},
 		"new certificate kept":    {newKept, want(label+newKept, keptThird)},
 		"new certificate unsaved": {unsaved, want(label+unsaved, unsavedThird)},
+		"unsaved and not back":    {unsaved + "; " + notBack, want(label+unsaved+"; "+notBack, unsavedThird)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -863,8 +865,9 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 	unsaved := "pasang sertifikat MySQL gagal; " + proto.PhraseNewCertKept + "; " + proto.PhraseNewCertUnsaved + ". Sebab: x"
 	const keptThird = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
-	const unsavedThird = keptThird + " Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server itu sebelum " +
-		"Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
+	const unsavedThird = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
+		"jangan mulai ulang MySQL di server itu sebelum Ulangi berhasil, karena sertifikat lama (bisa yang sudah habis " +
+		"masa berlakunya) bisa dipakai lagi."
 	for name, c := range map[string]struct {
 		script func(fa *fakeAgent)
 		check  func(t *testing.T, got string)

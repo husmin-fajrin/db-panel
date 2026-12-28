@@ -73,11 +73,11 @@ const (
 	// the previous certificate again and stays on the new one.
 	textCertNewKept = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
 		"sertifikat baru, yang belum tercatat di panel."
-	// textCertNewUnsaved is P831, P830 when the new one's settings are not
-	// persisted either.
-	textCertNewUnsaved = "Sertifikat lama tidak bisa dimuat kembali oleh MySQL, jadi MySQL di server itu sekarang memakai " +
-		"sertifikat baru, yang belum tercatat di panel. Pengaturannya belum tersimpan: jangan mulai ulang MySQL di server " +
-		"itu sebelum Ulangi berhasil, karena sertifikat lama bisa dipakai lagi."
+	// textCertNewUnsaved is P845, the third sentence while MySQL is set to a
+	// certificate of the panel's that a restart would not load.
+	textCertNewUnsaved = "MySQL di server itu sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan: " +
+		"jangan mulai ulang MySQL di server itu sebelum Ulangi berhasil, karena sertifikat lama (bisa yang sudah habis " +
+		"masa berlakunya) bisa dipakai lagi."
 	// textClientCert is P532, after the agent's words naming the accounts.
 	textClientCert = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu " +
 		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
@@ -157,10 +157,11 @@ func (jr *jobRun) masterCertError(cause error) error {
 		format, third = textReadyMasterCertFailed, textReadyCertUnchanged
 	}
 	switch {
-	case strings.Contains(said, proto.PhraseOldCertNotBack):
-		third = textCertNotBack
+	// The restart warning first: it is what must not be lost.
 	case strings.Contains(said, proto.PhraseNewCertUnsaved):
 		third = textCertNewUnsaved
+	case strings.Contains(said, proto.PhraseOldCertNotBack):
+		third = textCertNotBack
 	case strings.Contains(said, proto.PhraseNewCertKept):
 		third = textCertNewKept
 	}
@@ -421,7 +422,7 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 		// Prepared before with the topology's password: it stays.
 		jr.logf("info", "Login pemeriksaan %s sudah ada di master; sandinya tidak diubah.", replUser)
 	}
-	jr.warnNativeCheckLogin(res, jr.job.ServerID)
+	jr.warnNativeCheckLogin(res, textCheckLoginNativeWarn, jr.job.ServerID)
 	if err := jr.r.d.Store.SetLoginConfirmed(topo.ID); err != nil {
 		return err
 	}

@@ -73,7 +73,7 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		defer d.tlsMu.Unlock()
 		res, err := requestTLS(h.Layout())
 		if err != nil {
-			return nil, err
+			return nil, withUnsavedTLS(ctx, h, err)
 		}
 		d.log("mysql tls key created", "dir", TLSDir(h.Layout()))
 		return res, nil
@@ -115,6 +115,7 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		}
 		res, err := installTLS(ctx, h, d.Creds, in)
 		if err != nil {
+			err = withUnsavedTLS(ctx, h, err)
 			if d.Logger != nil {
 				d.Logger.Warn("mysql tls install failed", "verify_host", p.VerifyHost, "err", err)
 			}
@@ -550,6 +551,69 @@ func (r *rotation) undo() error {
 	return first
 }
 
+// tlsSaved reports whether a restart of MySQL would load the files of
+// TLSDir(l): mysqld-auto.cnf holds all three settings with those paths.
+// performance_schema.persisted_variables is not read: after a SET PERSIST
+// that could not write the file it shows the value all the same (measured
+// on 8.0.46 and 9.7.4). A file that cannot be read is not saved.
+func tlsSaved(l Layout) bool {
+	b, err := readTail(filepath.Join(l.DataDir, autoCnfFile), autoCnfMax+1)
+	if err != nil || len(b) > autoCnfMax {
+		return false
+	}
+	// Sections of stored variables, by name; "Version" is not one.
+	var file map[string]json.RawMessage
+	if json.Unmarshal(b, &file) != nil {
+		return false
+	}
+	stored := map[string]string{}
+	for _, raw := range file {
+		var section map[string]json.RawMessage
+		if json.Unmarshal(raw, &section) != nil {
+			continue
+		}
+		for _, name := range []string{"ssl_ca", "ssl_cert", "ssl_key"} {
+			var v autoCnfVar
+			if r, ok := section[name]; ok && json.Unmarshal(r, &v) == nil {
+				stored[name] = v.Value
+			}
+		}
+	}
+	want := installedVars(l)
+	return stored["ssl_ca"] == want.ca.String && stored["ssl_cert"] == want.cert.String && stored["ssl_key"] == want.key.String
+}
+
+// tlsUnsaved reports whether MySQL behind db is set to the panel's files
+// while a restart would load something else.
+func tlsUnsaved(ctx context.Context, db *sql.DB, l Layout) bool {
+	vars, err := readTLSVars(ctx, db)
+	return err == nil && vars == installedVars(l) && !tlsSaved(l)
+}
+
+// withUnsavedTLS puts the warning in front of the failure of a certificate
+// command while tlsUnsaved holds, whichever attempt left it so: the panel
+// words the job from it, and nothing else remembers an earlier attempt's.
+// The state comes first, as the message may be cut at its end. A MySQL that
+// cannot be asked leaves cause as it is.
+func withUnsavedTLS(ctx context.Context, h Host, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tlsCheckTimeout)
+	defer cancel()
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return cause
+	}
+	defer db.Close()
+	if !tlsUnsaved(ctx, db, h.Layout()) {
+		return cause
+	}
+	msg := "MySQL sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan, jadi " +
+		proto.PhraseNewCertUnsaved + ". Sebab: "
+	if pe, ok := errors.AsType[*commands.ParamError](cause); ok {
+		return &commands.ParamError{Msg: msg + pe.Msg}
+	}
+	return fmt.Errorf("%s%w", msg, cause)
+}
+
 // installedVars are ssl_ca, ssl_cert and ssl_key pointing at the files of
 // TLSDir(l).
 func installedVars(l Layout) tlsVars {
@@ -719,7 +783,7 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 		return setTLSVars(ctx, db, "PERSIST", installed)
 	}()
 	if err != nil {
-		return res, rollbackTLS(context.WithoutCancel(ctx), db, rot, old, installed, loaded, err)
+		return res, rollbackTLS(context.WithoutCancel(ctx), db, l, rot, old, installed, loaded, err)
 	}
 	// The certificate and CA are in place; nothing is left to undo. The
 	// serial reported is the one MySQL was seen serving (SEC-63c), which
@@ -798,7 +862,7 @@ const errTLSRefused = 3888
 // again after the new one (loaded) took its place, undoing the files would
 // only make the next restart change the certificate MySQL serves: the new
 // one is put back instead (keepNewTLS).
-func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old, installed tlsVars, loaded bool, cause error) error {
+func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, installed tlsVars, loaded bool, cause error) error {
 	defer func() {
 		for _, name := range []string{tlsCertFile + tlsNew, tlsCAFile + tlsNew} {
 			rot.d.root.Remove(name) // the key stays for another try
@@ -822,7 +886,7 @@ func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old, installed 
 		case !loaded:
 			// MySQL never let the previous certificate go.
 		case undone && errors.As(err, &refused) && refused.Number == errTLSRefused:
-			return keepNewTLS(ctx, db, rot, swapped, old, installed, cause, err)
+			return keepNewTLS(ctx, db, rot, swapped, installed, cause, err)
 		default:
 			problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
 		}
@@ -831,15 +895,19 @@ func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old, installed 
 		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
 			cause, strings.Join(problems, "; "))
 	}
+	if tlsUnsaved(ctx, db, l) {
+		// What is back is the certificate an earlier attempt kept:
+		// withUnsavedTLS says so, and it is not the old one.
+		return fmt.Errorf("pasang sertifikat MySQL gagal: %w", cause)
+	}
 	return fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause)
 }
 
 // keepNewTLS puts the new certificate's files and settings back, loads them
 // and persists them, after MySQL refused (refusal) to load the previous
-// ones. What MySQL serves, the files and the persisted settings then agree.
-// When the settings cannot be persisted and were not already these paths, a
-// restart would still use the previous ones: the result says so.
-func keepNewTLS(ctx context.Context, db *sql.DB, rot *rotation, swapped []string, old, installed tlsVars, cause, refusal error) error {
+// ones. What MySQL serves, the files and the persisted settings then agree;
+// when they cannot be persisted, withUnsavedTLS says what a restart does.
+func keepNewTLS(ctx context.Context, db *sql.DB, rot *rotation, swapped []string, installed tlsVars, cause, refusal error) error {
 	fail := func(err error) error {
 		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%v; %w), periksa TLS MySQL di server ini",
 			cause, refusal, err)
@@ -855,14 +923,15 @@ func keepNewTLS(ctx context.Context, db *sql.DB, rot *rotation, swapped []string
 	if _, err := db.ExecContext(ctx, "ALTER INSTANCE RELOAD TLS"); err != nil {
 		return fail(err)
 	}
-	// The state comes first: the message may be cut at its end.
+	// The state comes first: the message may be cut at its end. A persist
+	// that failed here is what cause already says, or is added to it.
 	unsaved := ""
-	if err := setTLSVars(ctx, db, "PERSIST", installed); err != nil && old != installed {
-		unsaved = fmt.Sprintf("Pengaturannya belum tersimpan (%v), jadi "+proto.PhraseNewCertUnsaved+". ", err)
+	if err := setTLSVars(ctx, db, "PERSIST", installed); err != nil {
+		unsaved = fmt.Sprintf("; menyimpan pengaturannya: %v", err)
 	}
 	return fmt.Errorf("pasang sertifikat MySQL gagal; MySQL tidak mau memuat sertifikat lama lagi, jadi "+
-		proto.PhraseNewCertKept+" dan berkasnya dibiarkan terpasang. %sSebab: %w (memuat sertifikat lama: %v)",
-		unsaved, cause, refusal)
+		proto.PhraseNewCertKept+" dan berkasnya dibiarkan terpasang. Sebab: %w (memuat sertifikat lama: %v)%s",
+		cause, refusal, unsaved)
 }
 
 // matchServedCert checks the certificate MySQL served (peer, leaf first)

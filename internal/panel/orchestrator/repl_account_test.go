@@ -501,8 +501,19 @@ func TestCheckLoginCauses(t *testing.T) {
 				"sudah ada; di master ini sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; supaya login itu " +
 				"dibuat lagi dengan caching_sha2_password",
 			"login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel tidak mengubah akun yang " +
-				"sudah ada; di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu Siapkan ulang di " +
-				"halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)"},
+				"sudah ada; jangan mengubah akun di replika. Di server master sebagai root MySQL jalankan DROP USER IF EXISTS " +
+				"'dbpanel_cek'@'%'; lalu Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan " +
+				"lanjutan), lalu jalankan Buat replika dari awal untuk server ini"},
+		{"another account's plugin", proto.EnsureCheckAccountResult{PluginRefused: true},
+			"MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak ada, padahal akun " +
+				"'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan MySQL tidak " +
+				"diketahui; sebagai root MySQL di server itu jalankan SELECT user, host, plugin FROM mysql.user; lalu DROP USER " +
+				"akun lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password",
+			"MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak ada, padahal akun " +
+				"'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan MySQL tidak " +
+				"diketahui; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server ini. Bila tetap sama, " +
+				"di server master sebagai root MySQL jalankan SELECT user, host, plugin FROM mysql.user; lalu DROP USER akun " +
+				"lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password, lalu Buat replika dari awal"},
 	} {
 		t.Run(c.name+"/master", func(t *testing.T) {
 			e := newEnv(t)
@@ -598,6 +609,8 @@ func TestPromoteUnusableCheckLoginNotListed(t *testing.T) {
 // A check login with mysql_native_password that works today is used as it
 // is: the job succeeds and its log says what to do before MySQL 9.
 func TestCheckLoginNativeWarns(t *testing.T) {
+	const replicaTail = " Replika yang tersambung menerima perubahan itu lewat replikasi; bila replikasi server ini belum " +
+		"tersambung, jalankan Buat replika dari awal untuk server ini sesudahnya."
 	const want = " memakai plugin mysql_native_password, yang tidak ada di MySQL 9: sesudah MySQL dinaikkan ke 9 login " +
 		"itu tidak bisa dipakai, dan panel tidak mengubah akun yang sudah ada. Sebelum menaikkan, di master sebagai root " +
 		"MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu langsung Siapkan ulang di halaman server master " +
@@ -626,6 +639,6 @@ func TestCheckLoginNativeWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.waitJob(id, store.JobSucceeded)
-		wantContains(t, e.jobLog(id), "Login pemeriksaan dbpanel_cek di replica1"+want)
+		wantContains(t, e.jobLog(id), "Login pemeriksaan dbpanel_cek di replika replica1"+want+replicaTail)
 	})
 }

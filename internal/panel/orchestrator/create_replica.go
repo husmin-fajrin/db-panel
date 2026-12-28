@@ -1104,16 +1104,39 @@ const (
 	textCheckLoginNativeMaster = "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel " +
 		"tidak mengubah akun yang sudah ada; di master ini sebagai root MySQL jalankan DROP USER IF EXISTS " +
 		"'dbpanel_cek'@'%'; supaya login itu dibuat lagi dengan caching_sha2_password"
-	// textCheckLoginNativeReplica is P833, the same on a replica.
+	// textCheckLoginNativeReplica is P846, the same on a replica, which has
+	// no channel to the master yet: only a new Buat replika brings it the
+	// master's login.
 	textCheckLoginNativeReplica = "login itu memakai plugin mysql_native_password, yang tidak ada di MySQL 9, dan panel " +
-		"tidak mengubah akun yang sudah ada; di master sebagai root MySQL jalankan DROP USER IF EXISTS " +
-		"'dbpanel_cek'@'%'; lalu Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)"
-	// textCheckLoginNativeWarn is P834, a job log line for a check login with
-	// that plugin which works today: the server's name.
+		"tidak mengubah akun yang sudah ada; jangan mengubah akun di replika. Di server master sebagai root MySQL jalankan " +
+		"DROP USER IF EXISTS 'dbpanel_cek'@'%'; lalu Siapkan ulang di halaman server master (tombol Siapkan sebagai " +
+		"master, di Tindakan lanjutan), lalu jalankan Buat replika dari awal untuk server ini"
+	// textCheckLoginNativeWarn is P834, a job log line for a master's check
+	// login with that plugin which works today: the server's name.
 	textCheckLoginNativeWarn = "Login pemeriksaan dbpanel_cek di %s memakai plugin mysql_native_password, yang tidak ada " +
 		"di MySQL 9: sesudah MySQL dinaikkan ke 9 login itu tidak bisa dipakai, dan panel tidak mengubah akun yang sudah " +
 		"ada. Sebelum menaikkan, di master sebagai root MySQL jalankan DROP USER IF EXISTS 'dbpanel_cek'@'%%'; lalu " +
 		"langsung Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di Tindakan lanjutan)."
+	// textCheckLoginNativeWarnReplica is P847, the same for a replica: its
+	// name.
+	textCheckLoginNativeWarnReplica = "Login pemeriksaan dbpanel_cek di replika %s memakai plugin mysql_native_password, " +
+		"yang tidak ada di MySQL 9: sesudah MySQL dinaikkan ke 9 login itu tidak bisa dipakai, dan panel tidak mengubah " +
+		"akun yang sudah ada. Sebelum menaikkan, di master sebagai root MySQL jalankan DROP USER IF EXISTS " +
+		"'dbpanel_cek'@'%%'; lalu langsung Siapkan ulang di halaman server master (tombol Siapkan sebagai master, di " +
+		"Tindakan lanjutan). Replika yang tersambung menerima perubahan itu lewat replikasi; bila replikasi server ini " +
+		"belum tersambung, jalankan Buat replika dari awal untuk server ini sesudahnya."
+	// textCheckLoginPluginRefused is P848, a login refused for the plugin of
+	// an account that is not the check login's own row, on the master.
+	textCheckLoginPluginRefused = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak ada, " +
+		"padahal akun 'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan MySQL " +
+		"tidak diketahui; sebagai root MySQL di server itu jalankan SELECT user, host, plugin FROM mysql.user; lalu " +
+		"DROP USER akun lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password"
+	// textCheckLoginPluginRefusedReplica is P849, the same on a replica.
+	textCheckLoginPluginRefusedReplica = "MySQL di sana menolak login itu dengan error 1524 karena plugin suatu akun tidak " +
+		"ada, padahal akun 'dbpanel_cek'@'%' sendiri tidak memakai plugin yang hilang, dan akun mana yang dicocokkan " +
+		"MySQL tidak diketahui; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server ini. Bila " +
+		"tetap sama, di server master sebagai root MySQL jalankan SELECT user, host, plugin FROM mysql.user; lalu DROP " +
+		"USER akun lain yang namanya kosong atau dbpanel_cek dan memakai mysql_native_password, lalu Buat replika dari awal"
 	// textCheckLoginNoTLS is P712.
 	textCheckLoginNoTLS = "MySQL di sana belum menawarkan TLS"
 )
@@ -1130,6 +1153,11 @@ func checkLoginCause(res proto.EnsureCheckAccountResult, replica bool) string {
 	switch {
 	case res.NoTLS:
 		return textCheckLoginNoTLS
+	case res.PluginRefused && !res.LoginOK:
+		if replica {
+			return textCheckLoginPluginRefusedReplica
+		}
+		return textCheckLoginPluginRefused
 	case res.PluginMissing && !res.LoginOK:
 		if replica {
 			return textCheckLoginNativeReplica
@@ -1149,11 +1177,11 @@ func checkLoginCause(res proto.EnsureCheckAccountResult, replica bool) string {
 	return ""
 }
 
-// warnNativeCheckLogin logs P834 for a working check login whose plugin
-// MySQL 9 has not got.
-func (jr *jobRun) warnNativeCheckLogin(res proto.EnsureCheckAccountResult, serverID int64) {
+// warnNativeCheckLogin logs text (P834 or P847) for a working check login
+// whose plugin MySQL 9 has not got.
+func (jr *jobRun) warnNativeCheckLogin(res proto.EnsureCheckAccountResult, text string, serverID int64) {
 	if res.NativePlugin {
-		jr.logf("warn", textCheckLoginNativeWarn, jr.serverName(serverID))
+		jr.logf("warn", text, jr.serverName(serverID))
 	}
 }
 
@@ -1168,7 +1196,7 @@ func (jr *jobRun) ensureCheckLogin(ctx context.Context) error {
 	var res proto.EnsureCheckAccountResult
 	err = jr.call(ctx, jr.target(), "mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: password}, &res)
 	if err == nil && res.LoginOK {
-		jr.warnNativeCheckLogin(res, jr.target())
+		jr.warnNativeCheckLogin(res, textCheckLoginNativeWarnReplica, jr.target())
 		return nil
 	}
 	if err == nil {

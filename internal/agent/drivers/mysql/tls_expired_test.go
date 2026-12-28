@@ -236,12 +236,61 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 		t.Errorf("error = %s", r.Error.Message)
 	}
 
+	// Again with the cause not fixed: a new certificate, the same failure.
+	// 9.x now rolls back to the kept certificate, which is not saved either,
+	// and has to say so again; so does a request for a new key that fails.
+	again, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	r = dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(again, ca, "127.0.0.1"))
+	if r.OK {
+		t.Fatal("second install succeeded without saving the settings")
+	}
+	t.Logf("%s: unsaved again: %s", series, r.Error.Message)
+	if got := servedNow(t, inst); got != want {
+		t.Errorf("served %s, want %s", got, want)
+	}
+	says := func(what string, r proto.Response) {
+		t.Helper()
+		if got := strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved); got != kept {
+			t.Errorf("%s warns about a restart = %v, want %v: %s", what, got, kept, r.Error.Message)
+		}
+		if strings.Contains(r.Error.Message, "sertifikat lama dipakai lagi") == kept {
+			t.Errorf("%s: %s", what, r.Error.Message)
+		}
+	}
+	says("the second install", r)
+	pending := filepath.Join(mysql.TLSDir(inst.Layout()), "server.key.new")
+	os.Remove(pending)
+	if err := os.MkdirAll(filepath.Join(pending, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r = dispatch(t, inst.Host(), "mysql.tlsRequest", struct{}{})
+	if r.OK {
+		t.Fatal("tlsRequest wrote its key over a directory")
+	}
+	if got := strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved); got != kept {
+		t.Errorf("a failed tlsRequest warns about a restart = %v, want %v: %s", got, kept, r.Error.Message)
+	}
+	if err := os.RemoveAll(pending); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(block); err != nil {
 		t.Fatal(err)
 	}
-	res := decode[proto.TLSInstallResult](t, dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(certPEM, ca, "127.0.0.1")))
+	last, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	res := decode[proto.TLSInstallResult](t, dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(last, ca, "127.0.0.1")))
 	restartTLS(t, inst, db)
 	if got := servedNow(t, inst); got != strings.TrimLeft(res.Serial, "0") {
 		t.Errorf("after the retry and a restart MySQL serves %s, want %s", got, res.Serial)
+	}
+	// Saved now: a later failure has nothing to warn about.
+	if err := os.Remove(pending); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(pending, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r = dispatch(t, inst.Host(), "mysql.tlsRequest", struct{}{})
+	if r.OK || strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved) {
+		t.Errorf("a failure once the settings are saved = %+v", r)
 	}
 }

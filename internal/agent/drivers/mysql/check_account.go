@@ -69,11 +69,25 @@ func (d *Driver) ensureCheckAccount(ctx context.Context, h Host, password string
 		return proto.EnsureCheckAccountResult{}, fmt.Errorf("baca plugin akun %s: %w", checkUserName, err)
 	}
 	res.NativePlugin = plugin == nativePlugin
-	res.LoginOK, res.NoTLS, res.PluginMissing, err = checkLoginWorks(ctx, h.Layout(), password)
+	// Whether the row itself is one the server cannot log in is read, not
+	// inferred from a login: another row may be what the socket matches,
+	// and the peers log in to this one.
+	if res.NativePlugin {
+		var active int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.plugins "+
+			"WHERE plugin_name = ? AND plugin_status = 'ACTIVE'", nativePlugin).Scan(&active); err != nil {
+			return proto.EnsureCheckAccountResult{}, fmt.Errorf("baca plugin %s: %w", nativePlugin, err)
+		}
+		if active == 0 {
+			res.PluginMissing = true
+			return res, nil
+		}
+	}
+	res.LoginOK, res.NoTLS, res.PluginRefused, err = checkLoginWorks(ctx, h.Layout(), password)
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
-	if !res.LoginOK && !res.NoTLS && !res.PluginMissing {
+	if !res.LoginOK && !res.NoTLS && !res.PluginRefused {
 		if err := judgeCapturedLogin(ctx, db, password, &res); err != nil {
 			return proto.EnsureCheckAccountResult{}, err
 		}
@@ -222,8 +236,9 @@ const (
 	errMustChange      = 1820
 )
 
-// errPluginNotLoaded answers a login of an account whose plugin the server
-// has not got: a mysql_native_password row on MySQL 9.
+// errPluginNotLoaded answers a login that matched an account whose plugin the
+// server has not got: a mysql_native_password row on MySQL 9, the check
+// login's own or another that takes its logins.
 const errPluginNotLoaded = 1524
 
 const nativePlugin = "mysql_native_password"
@@ -231,10 +246,10 @@ const nativePlugin = "mysql_native_password"
 // checkLoginWorks logs in to this server as the check login, over the
 // socket with TLS (the login requires it). A refusal is false; a server that
 // offers no TLS yet is noTLS (Buat replika makes the login before the
-// certificate step turns TLS on); a row whose plugin the server has not got
-// is pluginMissing; anything else that keeps the question from
+// certificate step turns TLS on); a refusal for a plugin the server has not
+// got is pluginRefused; anything else that keeps the question from
 // being answered is an error.
-func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS, pluginMissing bool, err error) {
+func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS, pluginRefused bool, err error) {
 	cfg := driverConfig(proto.ConnectParams{User: checkUserName, Password: password}, l.Socket)
 	// The listener is this machine's own socket; only the password is
 	// being proved.

@@ -291,6 +291,9 @@ type EnsureCheckAccountResult struct {
 	// because it has not got the plugin.
 	NativePlugin  bool `json:"native_plugin,omitempty"`
 	PluginMissing bool `json:"plugin_missing,omitempty"`
+	// PluginRefused: the login was refused because the server lacks the
+	// plugin of the account it matched, which is not this login's row.
+	PluginRefused bool `json:"plugin_refused,omitempty"`
 }
 
 // DumpUserParams are the parameters of mysql.createDumpUser: the temporary

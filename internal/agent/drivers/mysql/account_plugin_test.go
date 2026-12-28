@@ -230,3 +230,53 @@ func loginNoTLS(t *testing.T, inst *testmysql.Instance, user, password string) e
 	defer db.Close()
 	return db.Ping()
 }
+
+// TestCheckAccountRefusedByOtherRow: an anonymous row with the old plugin
+// takes the server's own logins under the check login's name. 9.x answers
+// 1524 for it (measured): the check login's own row is fine, so it is not
+// blamed, and dropping the other row is what helps. 8.0 has the plugin,
+// refuses the password (1045) and judges the '%' row's stored hash.
+func TestCheckAccountRefusedByOtherRow(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	r := newPinRig(t, inst.Host(), pinDir(t, "master", ""))
+	_, series := instanceVersion(t, inst)
+	ensureLogin(t, r, plPw)
+	if series == "8.0" {
+		execAll(t, db, "CREATE USER ''@'localhost' IDENTIFIED WITH mysql_native_password BY 'lain'")
+	} else {
+		execAll(t, db, "CREATE USER ''@'localhost'")
+		oldPlugin(t, db, "")
+	}
+	res := ensureLogin(t, r, plPw)
+	want := proto.EnsureCheckAccountResult{LoginOK: true, CapturedBy: "''@'localhost'"}
+	if series != "8.0" {
+		want = proto.EnsureCheckAccountResult{PluginRefused: true}
+	}
+	if res != want {
+		t.Errorf("anonymous row beside a good login = %+v, want %+v", res, want)
+	}
+	execAll(t, db, "DROP USER ''@'localhost'")
+	if res := ensureLogin(t, r, plPw); res != (proto.EnsureCheckAccountResult{LoginOK: true}) {
+		t.Errorf("after the other row is dropped = %+v", res)
+	}
+	// The login's own row with the old plugin, behind an anonymous row
+	// that would take the login: the peers still cannot use it.
+	if series == "8.0" {
+		return
+	}
+	oldPlugin(t, db, "dbpanel_cek")
+	execAll(t, db, "CREATE USER ''@'localhost'")
+	want = proto.EnsureCheckAccountResult{NativePlugin: true, PluginMissing: true}
+	if res := ensureLogin(t, r, plPw); res != want {
+		t.Errorf("own old row behind an anonymous one = %+v, want %+v", res, want)
+	}
+}
+
+// oldPlugin leaves user's row as an upgrade in place to 9.x leaves a
+// mysql_native_password one.
+func oldPlugin(t *testing.T, db *sql.DB, user string) {
+	t.Helper()
+	execAll(t, db, "UPDATE mysql.user SET plugin = 'mysql_native_password', authentication_string = "+
+		"'*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' WHERE user = "+sqlLiteral(user), "FLUSH PRIVILEGES")
+}

@@ -890,7 +890,8 @@ var quotedTexts = map[string][]string{
 	"../../agent/drivers/mysql/promote_unanswered.go":  {"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert"},
 	"../../agent/drivers/mysql/replication_account.go": {"textAccountNoChannel", "textAccountOtherSource"},
 	"../orchestrator/create_replica.go": {"textCheckLoginNotReady", "textInstallAgentOld",
-		"textCheckLoginNativeMaster", "textCheckLoginNativeReplica", "textCheckLoginNativeWarn"},
+		"textCheckLoginNativeMaster", "textCheckLoginNativeReplica", "textCheckLoginNativeWarn",
+		"textCheckLoginNativeWarnReplica", "textCheckLoginPluginRefused", "textCheckLoginPluginRefusedReplica"},
 	"../../agent/drivers/mysql/copy_cleanup.go": {"textDumpNeedsCheckPassword"},
 	"handlers_controls.go":                      {"msgDetachOldPage"},
 }
