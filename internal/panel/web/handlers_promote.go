@@ -249,6 +249,9 @@ type promotePage struct {
 	// a candidate's gate has a red row (D2 is drawn, shown while it is
 	// the chosen one).
 	NeedsAck, RedNote bool
+	// Versions are the notices of the untested MySQL versions among the
+	// master and its replicas.
+	Versions []versionWarning
 }
 
 // SelectedGate is the precondition list of the chosen candidate; nil when
@@ -649,6 +652,19 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		row.StatusTone = severityTone(c.Status)
 		row.Badges = rowBadges(row)
 		p.Rows = append(p.Rows, row)
+	}
+	involved := []store.Server{srv}
+	for _, row := range p.Rows {
+		involved = append(involved, store.Server{ID: row.ServerID, Name: row.Name})
+	}
+	for _, s := range involved {
+		warn, err := a.versionWarning(s)
+		if err != nil {
+			return p, err
+		}
+		if warn != nil {
+			p.Versions = append(p.Versions, *warn)
+		}
 	}
 	p.Steps = promoteScreenSteps(v.Mode)
 	p.WritePauseFrom = "sejak Kunci master"

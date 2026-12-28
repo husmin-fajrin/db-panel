@@ -449,6 +449,7 @@ func (r *Runner) OnHealth(serverID int64, h proto.HealthSnapshot) {
 		r.forgetDebtTry(serverID)
 		return
 	}
+	r.noteVersion(serverID, h)
 	// The detached candidate of an unproven promote may prove it over now.
 	r.settleDetachedOnHealth(serverID, h)
 	srv, err := r.d.Store.GetServer(serverID)

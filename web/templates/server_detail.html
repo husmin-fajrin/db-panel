@@ -12,6 +12,7 @@
   {{if eq .Server.Role "master"}}{{template "badge" (badgeOf "primary" "master")}}
   {{else if eq .Server.Role "replica"}}{{template "badge" (badgeOf "neutral" "replika")}}
   {{else if eq .Server.Role "quarantined"}}{{template "badge" (badgeOf "warning" "master lama")}}{{end}}
+  {{with .VersionMark}}{{template "badge" (badgeOf "warning" .)}}{{end}}
   {{if .Local}}{{template "badge" (badgeOf "neutral" "server panel")}}{{end}}
   {{with .Server.Address}}<span class="help mono">{{.}}</span>{{end}}
 </div>{{end}}
@@ -84,6 +85,7 @@
       {{end}}{{else}}
       <p class="text-muted">Belum ada data.</p>
       {{end}}
+      {{with .VersionAgentOld}}<p class="text-sm text-warning-text" data-version-agent-old>{{.}}</p>{{end}}
       {{if .ShowMySQL}}{{template "mysql-account" .}}{{end}}
     </div>
   </section>
@@ -397,6 +399,14 @@
     <input class="input input-sm w-full" type="text" inputmode="numeric" name="port" value="{{.Connect.Port}}" placeholder="Port (opsional)" maxlength="5" autocomplete="off">
   </label>
   <p class="help">Kosongkan untuk memakai socket lokal (disarankan). Bila login lewat socket gagal, isi alamat dan port MySQL itu sendiri, misalnya <code>127.0.0.1</code> dan <code>3307</code>; tanpa port, dipakai 3306.</p>
+  {{with .VersionAsk}}
+  {{template "version-warning" .}}
+  <label class="flex items-start gap-2 text-sm" data-version-accept>
+    <input type="hidden" name="accept_version" value="{{.Version}}">
+    <input type="checkbox" class="checkbox checkbox-sm" name="accept_untested" value="1">
+    <span>{{.Accept}}</span>
+  </label>
+  {{end}}
   <div><button type="submit" class="btn btn-primary btn-sm"{{if .Inventory.Connected}} data-confirm-action="connect_mysql" data-confirm-kind="server" data-confirm-id="{{.Server.ID}}" data-confirm-light="1" data-confirm-text="Ganti akun MySQL yang dipakai agent di {{.Server.Name}}? Penjaga dan promote server itu memakai akun yang baru."{{end}}>Hubungkan MySQL</button></div>
 </form>
 {{end}}

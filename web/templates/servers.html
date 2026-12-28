@@ -22,7 +22,7 @@
           </td>
           <td>{{template "status-badge-health" .Status}}</td>
           <td class="mono whitespace-nowrap text-xs">{{or .Address "-"}}</td>
-          <td class="mono text-xs break-all">{{or .MySQLVersion "-"}}</td>
+          <td class="mono text-xs break-all">{{or .MySQLVersion "-"}}{{with .VersionMark}}<div class="mt-1">{{template "badge" (badgeOf "warning" .)}}</div>{{end}}</td>
           <td>
             <div class="flex flex-wrap items-center gap-2"><span class="mono whitespace-nowrap">{{or .AgentVersion "-"}}</span>
             {{if .NeedsUpgrade}}{{template "badge" (badgeOf "warning" "perlu dimutakhirkan")}}{{end}}</div>

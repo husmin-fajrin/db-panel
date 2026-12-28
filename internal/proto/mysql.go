@@ -17,6 +17,13 @@ type ConnectParams struct {
 	Password string `json:"password"`
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
+	// ConsentRequired asks the agent not to store an account whose server
+	// runs an untested version unless AcceptUntested is set and
+	// AcceptedVersion names that release; the answer then has NotSaved.
+	// An older agent ignores the three fields.
+	ConsentRequired bool   `json:"consent_required,omitempty"`
+	AcceptUntested  bool   `json:"accept_untested,omitempty"`
+	AcceptedVersion string `json:"accepted_version,omitempty"`
 }
 
 // ConnectResult is the answer to mysql.connect and mysql.inventory.
@@ -25,6 +32,9 @@ type ConnectResult struct {
 	Databases     []DatabaseInfo `json:"databases"`      // without mysql, sys, information_schema, performance_schema
 	MissingGrants []string       `json:"missing_grants"` // GRANT statements for what the account lacks; empty = enough
 	Account       string         `json:"account"`        // the effective 'user'@'host' (CURRENT_USER())
+	// NotSaved: the account was not stored for lack of consent
+	// (ConnectParams.ConsentRequired).
+	NotSaved bool `json:"not_saved,omitempty"`
 }
 
 // MySQLStatus is a snapshot of a MySQL server's replication-relevant state.

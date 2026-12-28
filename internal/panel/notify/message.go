@@ -90,6 +90,9 @@ var kindNames = map[string]string{
 	monitor.KindBackupStale: "cadangan master usang",
 
 	monitor.KindReportTooLarge: "laporan kesehatan terlalu besar",
+
+	// P746.
+	monitor.KindVersionUntested: "versi MySQL belum diuji",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;

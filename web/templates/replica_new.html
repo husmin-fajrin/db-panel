@@ -46,6 +46,7 @@
 {{if not .Inventory.MasterReady}}
 <div role="alert" class="alert alert-warning mb-4"><span>Master belum siap. Jalankan <strong>Siapkan sebagai master</strong> di <a class="link" href="/servers/{{.Master.ID}}">halaman server</a> dulu.</span></div>
 {{end}}
+{{with .Version}}<div class="mb-4">{{template "version-warning" .}}</div>{{end}}
 <form method="post" action="/masters/{{.Master.ID}}/replicas" class="card bg-base-100 shadow"{{if not .Rebuild}} x-data="targetGate"{{end}}>
   <div class="card-body gap-4">
     <fieldset class="fieldset">
@@ -66,8 +67,8 @@
       {{range .Targets}}{{if .NotConnected}}
       <p class="text-sm">MySQL di <strong>{{.Name}}</strong> sudah terpasang tetapi belum dihubungkan: <a class="link" href="/servers/{{.ID}}">buka halaman server {{.Name}} dan klik Hubungkan MySQL</a> dulu.</p>
       {{end}}{{end}}
-      {{range $c := .Targets}}{{with $c.Gate}}
-      <div{{if ne $.Target $c.ID}} class="hidden"{{end}} data-gate-for="{{$c.ID}}">{{template "gate-list" .}}</div>
+      {{range $c := .Targets}}{{if or $c.Gate $c.Version}}
+      <div{{if ne $.Target $c.ID}} class="hidden"{{end}} data-gate-for="{{$c.ID}}">{{with $c.Version}}{{template "version-warning" .}}{{end}}{{with $c.Gate}}{{template "gate-list" .}}{{end}}</div>
       {{end}}{{end}}
       {{else}}
       <p>Tidak ada server yang bisa dipakai. Server tujuan harus sudah dipasangkan, online, dan belum menjadi master atau replika. <a class="link" href="/servers/new">Tambah server</a></p>

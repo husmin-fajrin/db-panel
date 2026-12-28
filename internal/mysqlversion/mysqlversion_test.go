@@ -40,3 +40,31 @@ func TestSeriesAndTested(t *testing.T) {
 		t.Errorf("TestedSeries = %q", mysqlversion.TestedSeries)
 	}
 }
+
+// TestNeedsNotice: the notice is for a version the panel can use and the
+// agent does not report as tested, whatever the string looks like.
+func TestNeedsNotice(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		tested  bool
+		want    bool
+	}{
+		{"8.0.46", true, false},
+		{"8.0.46", false, true}, // a fork, or an agent that does not say
+		{"8.4.3", false, true},
+		{"", false, true}, // unreadable is never tested
+		{"10.11.6-MariaDB", false, false},
+		{"8.0.20", false, false}, // below the lower bound: refused elsewhere
+		{"5.7.44", false, false},
+	} {
+		if got := mysqlversion.NeedsNotice(c.version, c.tested); got != c.want {
+			t.Errorf("NeedsNotice(%q, %v) = %v, want %v", c.version, c.tested, got, c.want)
+		}
+	}
+	if !mysqlversion.SameRelease("8.4.3", "8.4.3-log") || mysqlversion.SameRelease("8.4.3", "8.4.4") || mysqlversion.SameRelease("9.7.4", "9.1.4") {
+		t.Error("SameRelease does not compare the release number")
+	}
+	if got := mysqlversion.TestedText(); got != "8.0 dan 9.7" {
+		t.Errorf("TestedText() = %q", got)
+	}
+}

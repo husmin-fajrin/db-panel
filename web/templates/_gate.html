@@ -34,6 +34,11 @@
      database): the same meaning, said of the option. */}}
 {{define "gate-off-option-note"}}<p class="text-sm text-warning-text" data-gate-off-note>Pilihan ini mati selama ada prasyarat yang belum terpenuhi. Perbaiki baris bertanda "Belum terpenuhi", lalu muat ulang halaman ini.</p>{{end}}
 
+{{/* version-warning: the notice of an untested MySQL version; no tick
+     (the consent is given where the server is connected). Data:
+     versionWarning. */}}
+{{define "version-warning"}}<div role="alert" class="banner banner-warning mb-0 text-sm" data-version-warning>{{template "banner-icon" "warning"}}<div class="flex-1"><p>{{.Text}}</p>{{with .AgentOld}}<p>{{.}}</p>{{end}}</div></div>{{end}}
+
 {{/* backup-ack: D3, the backup tick of a planned promote and a rebuild
      (backup_ack=1), required while the backup row asks for it. */}}
 {{define "backup-ack"}}<label class="flex items-start gap-2" data-backup-ack>

@@ -15,6 +15,7 @@ import (
 	drv "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -153,6 +154,14 @@ func (d *Driver) registerConnect(reg *commands.Registry) {
 				return nil, &commands.ParamError{Msg: fmt.Sprintf(connectWeakQuarantinedText, res.Account)}
 			}
 		}
+		// Without the operator's consent to an untested version the account
+		// is not stored; the panel asks for it and connects again.
+		if consentMissing(p, res.Status) {
+			res.NotSaved = true
+			return res, nil
+		}
+		// The consent is the panel's question, not part of the account.
+		p.ConsentRequired, p.AcceptUntested, p.AcceptedVersion = false, false, ""
 		if err := d.Creds.Save(p); err != nil {
 			return nil, fmt.Errorf("simpan kredensial MySQL: %w", err)
 		}
@@ -585,4 +594,13 @@ func quoteAccount(account string) string {
 
 func quoteString(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
+}
+
+// consentMissing reports whether p asks for consent to an untested version
+// and st's server needs one p does not give.
+func consentMissing(p proto.ConnectParams, st proto.MySQLStatus) bool {
+	if !p.ConsentRequired || !mysqlversion.NeedsNotice(st.Version, st.Tested()) {
+		return false
+	}
+	return !p.AcceptUntested || !mysqlversion.SameRelease(p.AcceptedVersion, st.Version)
 }

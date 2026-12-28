@@ -820,7 +820,7 @@ func TestConnectMySQLFormPostsAndShowsDatabases(t *testing.T) {
 	connects := append([]proto.ConnectParams(nil), f.connects...)
 	f.mu.Unlock()
 	// An empty host stays empty: the agent then uses the local socket.
-	want := proto.ConnectParams{User: "admin", Password: mysqlSecret, Host: ""}
+	want := proto.ConnectParams{User: "admin", Password: mysqlSecret, Host: "", ConsentRequired: true}
 	if len(connects) != 2 || connects[1] != want {
 		t.Errorf("connect params = %+v, want twice %+v", connects, want)
 	}
@@ -858,7 +858,7 @@ func TestConnectMySQLShowsMissingGrants(t *testing.T) {
 	f.mu.Lock()
 	connects := append([]proto.ConnectParams(nil), f.connects...)
 	f.mu.Unlock()
-	if want := (proto.ConnectParams{User: "admin", Password: mysqlSecret, Host: "10.1.1.5"}); len(connects) != 1 || connects[0] != want {
+	if want := (proto.ConnectParams{User: "admin", Password: mysqlSecret, Host: "10.1.1.5", ConsentRequired: true}); len(connects) != 1 || connects[0] != want {
 		t.Errorf("connect params = %+v, want %+v", connects, want)
 	}
 

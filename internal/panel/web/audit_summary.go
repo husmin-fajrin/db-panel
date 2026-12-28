@@ -56,6 +56,7 @@ var auditDetailFields = []auditDetailField{
 	{"unquarantined", "lepas karantina", sumFlag},
 	{"repair", "pasang ulang", sumFlag},
 	{"mysql_user", "pengguna MySQL", sumText},
+	{"accepted_untested_version", "versi belum diuji yang disetujui", sumText}, // P747
 	{"host", "host", sumText},
 	{"port", "port", sumText},
 	{"hostname", "nama host", sumText},

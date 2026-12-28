@@ -51,3 +51,30 @@ func Series(version string) string {
 // IsTested reports whether version belongs to a tested series; a version
 // that does not parse is not tested.
 func IsTested(version string) bool { return slices.Contains(TestedSeries, Series(version)) }
+
+// NeedsNotice reports whether the operator has to be told that a server's
+// version is untested: tested is what the server's agent reported (false
+// when it reported nothing). A version that Parse refuses (MariaDB, below
+// 8.0.26) is not "untested": the panel cannot use it and says so where it
+// refuses it. An unreadable version is never tested.
+func NeedsNotice(version string, tested bool) bool {
+	if tested {
+		return false
+	}
+	if version == "" {
+		return true
+	}
+	_, _, _, ok := Parse(version)
+	return ok
+}
+
+// SameRelease reports whether two version strings name the same release
+// number; what follows a "-" is the packaging.
+func SameRelease(a, b string) bool {
+	a, _, _ = strings.Cut(a, "-")
+	b, _, _ = strings.Cut(b, "-")
+	return a == b
+}
+
+// TestedText names the tested series in a sentence: "8.0 dan 9.7".
+func TestedText() string { return strings.Join(TestedSeries, " dan ") }

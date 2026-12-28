@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -90,7 +91,7 @@ func AllKinds() []string {
 		KindPromoteCutover, KindPromotePartial, KindReplicaNeedsRepoint, KindReplicaNeedsRebuild,
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
-		KindMasterLockKept, KindBackupStale, KindReportTooLarge, KindMySQLRefused}
+		KindMasterLockKept, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -135,6 +136,11 @@ type ruleCtx struct {
 	online bool
 	// reportSize: serverState.reportSize.
 	reportSize reportSize
+	// versionAlert is set when the server's MySQL changed from a tested
+	// version to an untested one; versionKnown is false when that could
+	// not be read.
+	versionAlert *store.VersionAlert
+	versionKnown bool
 	// promoteLocked: the promote lock record the panel holds of a master
 	// reading Terkunci (Monitor.promoteLocked).
 	promoteLocked PromoteLock
@@ -554,6 +560,20 @@ var alertRules = []alertRule{
 		close:       func(_ View, ctx ruleCtx) bool { return ctx.reportSize == sizeFits },
 		judgedWhile: func(View, ruleCtx) bool { return true },
 	},
+	{
+		// Any server: its MySQL was changed (upgraded) from a tested
+		// version to an untested one. Nothing is refused for it.
+		kind: KindVersionUntested,
+		open: func(_ View, ctx ruleCtx) (bool, string) {
+			if ctx.versionAlert == nil {
+				return false, ""
+			}
+			return true, fmt.Sprintf(TextVersionChanged, ctx.versionAlert.Server,
+				ShownVersion(ctx.versionAlert.Version), mysqlversion.TestedText())
+		},
+		close:       func(_ View, ctx ruleCtx) bool { return ctx.versionKnown && ctx.versionAlert == nil },
+		judgedWhile: func(View, ruleCtx) bool { return true },
+	},
 }
 
 // backupReportCurrent: the master's last report may be judged as now (its
@@ -944,6 +964,10 @@ func (m *Monitor) evaluate(now time.Time) []alertUpdate {
 	for _, a := range open {
 		byKey[key{a.Kind, a.ServerID}] = a
 	}
+	versions, verr := m.st.VersionAlerts()
+	if verr != nil {
+		m.log.Warn("evaluate alerts: version alerts", "err", verr)
+	}
 	var ups []alertUpdate
 	for _, id := range slices.Sorted(maps.Keys(m.servers)) {
 		s := m.servers[id]
@@ -959,6 +983,10 @@ func (m *Monitor) evaluate(now time.Time) []alertUpdate {
 			continue // nothing judged yet
 		}
 		ctx := m.ruleCtx(id, s, v, now)
+		ctx.versionKnown = verr == nil
+		if a, ok := versions[id]; ok {
+			ctx.versionAlert = &a
+		}
 		m.refreshClaimedNotices(id, v, func(kind string) (store.Alert, bool) {
 			a, ok := byKey[key{kind, id}]
 			return a, ok

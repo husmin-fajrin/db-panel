@@ -74,6 +74,8 @@
   </div>
 </section>
 
+{{range .Versions}}<div class="mb-4">{{template "version-warning" .}}</div>{{end}}
+
 {{if .Emergency}}
 <div role="alert" class="banner banner-warning" data-split-network>{{template "banner-icon" "warning"}}
   <div class="flex min-w-0 flex-1 flex-col items-start gap-2">

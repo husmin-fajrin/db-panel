@@ -133,6 +133,7 @@ type serverRow struct {
 	store.Server
 	Online       bool
 	MySQLVersion string
+	VersionMark  string // P744, "" for a tested version
 	OS           string
 	Status       statusView
 	Local        bool // the panel host: its agent is installed with the panel
@@ -178,7 +179,12 @@ type serverDetailPage struct {
 
 	// MySQL card (paired servers).
 	Inventory store.Inventory // Connected false until "Hubungkan MySQL"
-	ShowMySQL bool            // MySQL is (or may be) installed: offer the account form
+	// VersionMark is P744 for an untested MySQL version and VersionAgentOld
+	// P742 when the agent could not say; VersionAsk is the connect form's
+	// warning with its tick.
+	VersionMark, VersionAgentOld string
+	VersionAsk                   *connectNotice
+	ShowMySQL                    bool // MySQL is (or may be) installed: offer the account form
 	// Grants is the panel's advice for the agent's MissingGrants
 	// (grants.Advise): its own statements, each once; T28 once when some
 	// item was dropped; P72 for an account it will not quote (R-192, R87).
@@ -654,6 +660,14 @@ func (a *app) listServers(w http.ResponseWriter, r *http.Request) {
 				row.MySQLVersion = probe.MySQL.Version
 			}
 		}
+		inv, err := a.inventory(s.ID)
+		if err != nil {
+			a.internalError(w, "get inventory", err)
+			return
+		}
+		if inv.Untested() {
+			row.VersionMark = monitor.TextVersionMark
+		}
 		v, ok := a.Monitor.View(s.ID)
 		row.Status = newStatusView(s.ID, s.Role, v, ok, now)
 		row.NeedsUpgrade = ok && v.NeedsUpgrade
@@ -853,6 +867,13 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		if since, held := a.Orchestrator.HeldWithoutRow(srv.ID); held {
 			p.HeldNoRow = fmt.Sprintf(textHeldNoRow, fmtDateTime(since))
 		}
+		if p.Inventory.Untested() {
+			p.VersionMark = monitor.TextVersionMark
+			if p.Inventory.VersionState == store.VersionUnknown {
+				p.VersionAgentOld = fmt.Sprintf(monitor.TextVersionAgentOld, srv.Name)
+			}
+		}
+		p.VersionAsk = a.connectNotice(srv, &p, v.Form)
 		p.Grants = grants.Advise(p.Inventory.MissingGrants, p.Inventory.Account)
 		p.InventoryCut = len(p.Inventory.Databases) >= inventoryCap
 		// Not on a quarantined old master either: it waits for Bangun ulang or

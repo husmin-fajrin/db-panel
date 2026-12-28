@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
@@ -377,6 +378,10 @@ type connectForm struct {
 	User, Host string
 	Port       string // as typed; "" when not given
 	Open       bool   // expand the form (it was just submitted)
+	// Ask: the post was refused for lack of consent to an untested
+	// version; AskVersion and AskAgentOld are what was answered.
+	Ask, AskAgentOld bool
+	AskVersion       string
 }
 
 // serverView is what a server page shows besides the server itself.
@@ -468,11 +473,22 @@ func (a *app) connectMySQL(w http.ResponseWriter, r *http.Request) {
 	// which also reaches root@localhost with auth_socket, a non-default
 	// port and a server without networking. A port is for an account MySQL
 	// does not know at localhost, or a socket the agent cannot reach.
-	_, err = a.Orchestrator.Connect(r.Context(), srv.ID, proto.ConnectParams{User: form.User, Password: password, Host: form.Host, Port: port})
+	res, err := a.Orchestrator.Connect(r.Context(), srv.ID, proto.ConnectParams{User: form.User, Password: password,
+		Host: form.Host, Port: port, ConsentRequired: true, AcceptUntested: r.PostFormValue("accept_untested") == "1",
+		AcceptedVersion: monitor.BoundedVersion(r.PostFormValue("accept_version"))})
+	if untested, ok := errors.AsType[*orchestrator.UntestedVersionError](err); ok {
+		form.Ask, form.AskVersion, form.AskAgentOld = true, untested.Version, untested.AgentOld
+		fail(untested.Error())
+		return
+	}
 	if err != nil {
 		a.Logger.Warn("mysql connect failed", "server", srv.ID, "err", logErr(err))
 		fail(a.shownError(err))
 		return
+	}
+	// The consent to an untested version is part of the record.
+	if v := monitor.BoundedVersion(res.Status.Version); mysqlversion.NeedsNotice(v, res.Status.Tested()) {
+		detail["accepted_untested_version"] = monitor.ShownVersion(v)
 	}
 	a.audit(r, "mysql_connect", auditServer, srv.ID, detail, auditOK)
 	a.Logger.Info("mysql connected", "server", srv.ID, "mysql_user", form.User, "by", auth.UsernameFrom(r.Context()))
@@ -982,6 +998,8 @@ type targetChoice struct {
 	// Gate is the precondition list of Buat replika to this server; nil
 	// when it cannot be chosen.
 	Gate *gateView
+	// Version is the notice of an untested MySQL version there; nil none.
+	Version *versionWarning
 }
 
 // databaseChoice is one database checkbox of the replica form.
@@ -1006,6 +1024,8 @@ type replicaNewPage struct {
 	// Gate is the precondition list of the rebuild (nil for Buat replika,
 	// whose lists are its targets').
 	Gate *gateView
+	// Version is the notice of an untested MySQL version on the master.
+	Version *versionWarning
 }
 
 // TargetGate is the precondition list of the chosen target of Buat
@@ -1035,6 +1055,17 @@ func (p replicaNewPage) RedNote() bool {
 // the "Persetujuan di server" box already read (no further agent call),
 // or one per target of Buat replika.
 func (a *app) renderReplicaNew(w http.ResponseWriter, status int, p replicaNewPage) {
+	var err error
+	if p.Version, err = a.versionWarning(p.Master); err != nil {
+		a.internalError(w, "get inventory", err)
+		return
+	}
+	for i := range p.Targets {
+		if p.Targets[i].Version, err = a.versionWarning(p.Targets[i].Server); err != nil {
+			a.internalError(w, "get inventory", err)
+			return
+		}
+	}
 	switch {
 	case p.RebuildBad:
 	case p.Rebuild != nil:

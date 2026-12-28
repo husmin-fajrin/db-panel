@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -25,6 +26,52 @@ type Inventory struct {
 	// Account is the MySQL account the agent works with, user@host as its
 	// last connect or inventory answered (one bounded line); "" if none.
 	Account string
+	// VersionState is what the server's agent last said about Version:
+	// one of the Version* constants below.
+	VersionState string
+	// VersionAlert: the version changed from a tested one to an untested
+	// one and has not changed back (the version_untested alert).
+	VersionAlert bool
+}
+
+// The values of Inventory.VersionState.
+const (
+	VersionNotRecorded = ""         // stored before the panel recorded it
+	VersionTested      = "tested"   // the agent reports a tested version
+	VersionUntested    = "untested" // the agent reports an untested one
+	VersionUnknown     = "unknown"  // the agent does not report it
+)
+
+// Untested reports whether the server is marked "versi belum diuji".
+func (inv Inventory) Untested() bool {
+	// Only the agent's answer decides; the version string is read only to
+	// leave out a server the panel cannot use at all.
+	return inv.Connected && (inv.VersionState == VersionUntested || inv.VersionState == VersionUnknown) &&
+		mysqlversion.NeedsNotice(inv.Version, false)
+}
+
+// VersionAlert is one server whose version changed to an untested one.
+type VersionAlert struct{ Server, Version string }
+
+// VersionAlerts returns, per server whose version_untested alert is due,
+// its name and version.
+func (s *Store) VersionAlerts() (map[int64]VersionAlert, error) {
+	rows, err := s.db.Query(`SELECT i.server_id, s.name, i.version FROM mysql_inventory i
+		JOIN servers s ON s.id = i.server_id WHERE i.version_alert != 0 AND i.connected != 0`)
+	if err != nil {
+		return nil, fmt.Errorf("version alerts: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]VersionAlert{}
+	for rows.Next() {
+		var id int64
+		var a VersionAlert
+		if err := rows.Scan(&id, &a.Server, &a.Version); err != nil {
+			return nil, fmt.Errorf("version alerts: %w", err)
+		}
+		out[id] = a
+	}
+	return out, rows.Err()
 }
 
 func boolInt(b bool) int {
@@ -53,8 +100,8 @@ func (s *Store) SetInventory(inv Inventory) error {
 	}
 	_, err = s.db.Exec(`INSERT INTO mysql_inventory
 		(server_id, connected, version, series, databases_json, missing_grants_json, master_ready, preflight_json, updated_at,
-			account)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			account, version_state, version_alert)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(server_id) DO UPDATE SET
 			connected = excluded.connected,
 			version = excluded.version,
@@ -64,9 +111,12 @@ func (s *Store) SetInventory(inv Inventory) error {
 			master_ready = excluded.master_ready,
 			preflight_json = excluded.preflight_json,
 			updated_at = excluded.updated_at,
-			account = excluded.account`,
+			account = excluded.account,
+			version_state = excluded.version_state,
+			version_alert = excluded.version_alert`,
 		inv.ServerID, boolInt(inv.Connected), inv.Version, inv.Series, string(dbs), string(grants),
-		boolInt(inv.MasterReady), inv.PreflightJSON, formatTime(inv.UpdatedAt), inv.Account)
+		boolInt(inv.MasterReady), inv.PreflightJSON, formatTime(inv.UpdatedAt), inv.Account,
+		inv.VersionState, boolInt(inv.VersionAlert))
 	if err != nil {
 		return fmt.Errorf("set inventory: %w", err)
 	}
@@ -79,13 +129,15 @@ func (s *Store) GetInventory(serverID int64) (Inventory, error) {
 	var (
 		inv                 Inventory
 		connected, ready    int
+		alert               int
 		dbsJSON, grantsJSON string
 		updated             string
 	)
 	err := s.db.QueryRow(`SELECT server_id, connected, version, series, databases_json, missing_grants_json,
-		master_ready, preflight_json, updated_at, account FROM mysql_inventory WHERE server_id = ?`, serverID).
+		master_ready, preflight_json, updated_at, account,
+		version_state, version_alert FROM mysql_inventory WHERE server_id = ?`, serverID).
 		Scan(&inv.ServerID, &connected, &inv.Version, &inv.Series, &dbsJSON, &grantsJSON, &ready, &inv.PreflightJSON, &updated,
-			&inv.Account)
+			&inv.Account, &inv.VersionState, &alert)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Inventory{}, ErrNotFound
 	}
@@ -94,6 +146,7 @@ func (s *Store) GetInventory(serverID int64) (Inventory, error) {
 	}
 	inv.Connected = connected != 0
 	inv.MasterReady = ready != 0
+	inv.VersionAlert = alert != 0
 	if err := json.Unmarshal([]byte(dbsJSON), &inv.Databases); err != nil {
 		return Inventory{}, fmt.Errorf("parse databases: %w", err)
 	}

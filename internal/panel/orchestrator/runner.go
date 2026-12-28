@@ -35,6 +35,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
@@ -201,6 +202,10 @@ type Runner struct {
 	gateFault func(in GateInput) error
 	// ctlWarn is the agent's warnings of the controls that run no job.
 	ctlWarn controlWarnings
+
+	// versionAsked is the last MySQL version read per server (noteVersion).
+	versionMu    sync.Mutex
+	versionAsked map[int64]versionAsk
 
 	base context.Context // parent of every job context; ended by Close
 	stop context.CancelFunc
@@ -376,7 +381,27 @@ func (r *Runner) Close() {
 // Connect hands the admin account to the server's agent (mysql.connect),
 // which keeps it, and stores the inventory it answers.
 func (r *Runner) Connect(ctx context.Context, serverID int64, p proto.ConnectParams) (proto.ConnectResult, error) {
-	return r.inventoryCall(ctx, serverID, "mysql.connect", p)
+	if !p.ConsentRequired {
+		return r.inventoryCall(ctx, serverID, "mysql.connect", p)
+	}
+	old, probed, err := r.olderAgent(serverID)
+	if err != nil {
+		return proto.ConnectResult{}, err
+	}
+	// An agent of another version stores the account before the panel can
+	// see what it runs, and cannot say that it is tested: ask first.
+	if old && !p.AcceptUntested && mysqlversion.NeedsNotice(probed, false) {
+		return proto.ConnectResult{}, &UntestedVersionError{Version: probed, AgentOld: true}
+	}
+	res, _, err := r.inventoryCallChecked(ctx, serverID, "mysql.connect", p, func(res proto.ConnectResult) error {
+		v := monitor.BoundedVersion(res.Status.Version)
+		if res.NotSaved || mysqlversion.NeedsNotice(v, res.Status.Tested()) &&
+			(!p.AcceptUntested || !mysqlversion.SameRelease(p.AcceptedVersion, v)) {
+			return &UntestedVersionError{Version: v, AgentOld: old}
+		}
+		return nil
+	})
+	return res, err
 }
 
 // RefreshInventory re-reads the server's MySQL inventory with the account
@@ -422,11 +447,23 @@ func (r *Runner) inventoryCall(ctx context.Context, serverID int64, cmd string, 
 
 // inventoryCallCut is inventoryCall, also saying whether the list was cut.
 func (r *Runner) inventoryCallCut(ctx context.Context, serverID int64, cmd string, params any) (proto.ConnectResult, bool, error) {
+	return r.inventoryCallChecked(ctx, serverID, cmd, params, nil)
+}
+
+// inventoryCallChecked is inventoryCallCut; check, when set, may refuse the
+// agent's answer, and then nothing is stored.
+func (r *Runner) inventoryCallChecked(ctx context.Context, serverID int64, cmd string, params any,
+	check func(proto.ConnectResult) error) (proto.ConnectResult, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	var res proto.ConnectResult
 	if err := r.d.Hub.Call(ctx, serverID, cmd, params, &res); err != nil {
 		return res, false, err
+	}
+	if check != nil {
+		if err := check(res); err != nil {
+			return res, false, err
+		}
 	}
 	cut := len(res.Databases) > maxInventoryDBs
 	if cut {
@@ -434,8 +471,8 @@ func (r *Runner) inventoryCallCut(ctx context.Context, serverID int64, cmd strin
 		res.Databases = res.Databases[:maxInventoryDBs]
 	}
 	err := r.updateInventory(serverID, func(inv *store.Inventory) {
+		recordVersion(inv, res.Status) // before Connected: it compares with the earlier answer
 		inv.Connected = true
-		inv.Version, inv.Series = res.Status.Version, res.Status.Series
 		inv.Databases, inv.MissingGrants = res.Databases, res.MissingGrants
 		inv.Account = storedAccount(res.Account)
 	})
