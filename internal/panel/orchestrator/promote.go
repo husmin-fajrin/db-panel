@@ -1018,7 +1018,13 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 	jr.st.PastPoint = true
 	jr.st.ContinueChosen = false
 	jr.save()
-	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) { p.NewMasterGTID = res.GTIDExecuted })
+	writable := jr.r.now()
+	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) {
+		p.NewMasterGTID = res.GTIDExecuted
+		if p.WritableAt == nil {
+			p.WritableAt = &writable
+		}
+	})
 	if res.Resumed {
 		jr.logf("info", "Promote dilanjutkan dari langkah yang sudah membuka penulisan.")
 	}
@@ -1062,15 +1068,29 @@ func (jr *jobRun) promoteQuarantine(ctx context.Context, _ bool) (outcome, error
 	if err != nil {
 		return outcome{}, err
 	}
+	unlock := jr.r.lockTarget(old)
+	defer unlock()
+	// A retry obeys what the pending round obeys: a quarantine delivered is
+	// not sent again, and one held back waits for the operator's button.
+	if prom, err := jr.r.d.Store.PromotionByOldMaster(old); err == nil && prom.ID == jr.st.PromotionID {
+		if rec, ok := OldMasterRecord(prom); ok && (rec.State == QuarantineStateDone || jr.r.learnDelivery(old, prom)) {
+			return done("sudah dikarantina"), nil
+		}
+		if jr.r.holdPending(old) {
+			// P851.
+			jr.logf("warn", "Karantina tidak dikirim ke master lama %s: agent-nya melaporkan root membukanya atau "+
+				"mengubah perannya sesudah master baru bisa ditulisi. Ulangi tidak menguncinya; pastikan aplikasi hanya "+
+				"menulis ke satu server.", jr.serverName(old))
+			return skipped("tertunda: tidak dikirim; agent mencatat root membuka server itu atau mengubah perannya"), nil
+		}
+	}
 	if !jr.r.d.Hub.IsOnline(old) {
 		jr.r.markQuarantine(jr.st.PromotionID, old, true, "agent offline", nil, false)
 		jr.logf("warn", "Agent master lama %s offline: karantina tertunda dan dikirim saat agent tersambung lagi. "+
 			"Pastikan aplikasi dialihkan sebelum ia hidup kembali.", jr.serverName(old))
 		return skipped("tertunda: agent master lama offline; dikirim saat tersambung lagi"), nil
 	}
-	unlock := jr.r.lockTarget(old)
-	qres, err := jr.r.sendQuarantine(ctx, jr.st.PromotionID, old, jr.candidate(), host, port, topo.ReplUser, password)
-	unlock()
+	qres, err := jr.r.sendQuarantine(ctx, jr.st.PromotionID, old, jr.candidate(), host, port, topo.ReplUser, password, false)
 	if errors.Is(err, proto.ErrOffline) && !hub.SentByAgent(err) {
 		jr.logf("warn", "Agent master lama %s terputus: karantina tertunda dan dikirim saat agent tersambung lagi.", jr.serverName(old))
 		return skipped("tertunda: agent master lama terputus; dikirim saat tersambung lagi"), nil
@@ -1238,7 +1258,13 @@ func (jr *jobRun) promoteFinish(ctx context.Context, _ bool) (outcome, error) {
 		status = promotionPartial
 	}
 	now := jr.r.now()
-	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) { p.Status, p.FinishedAt = status, &now })
+	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) {
+		p.Status, p.FinishedAt = status, &now
+		// A job begun before the column, finished by this panel.
+		if p.WritableAt == nil {
+			p.WritableAt = &now
+		}
+	})
 	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
 	if err != nil {
 		return outcome{}, err
@@ -1590,8 +1616,9 @@ func (r *Runner) replPassword(topo store.Topology) (string, error) {
 // outcome on the promotion (when it was sent, and the agent's words when
 // it refused) and in the pending-quarantine round's schedule
 // (quarantineTried). A failure keeps the quarantine pending. Callers hold
-// lockTarget(oldID).
-func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64, host string, port int, user, password string) (proto.QuarantineResult, error) {
+// lockTarget(oldID). Without requested (the operator's button) the agent is
+// told to refuse over a release made since the new master became writable.
+func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64, host string, port int, user, password string, requested bool) (proto.QuarantineResult, error) {
 	var res proto.QuarantineResult
 	tried := r.now()
 	cred, err := r.peerCred(ctx, oldID, newID, host, port, user, password)
@@ -1600,6 +1627,10 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		params := proto.QuarantineParams{NewMaster: cred}
 		if prom, perr := r.d.Store.GetPromotion(promID); perr == nil {
 			params.PromotionID = monitor.PromotionID(prom)
+			if !requested && prom.WritableAt != nil {
+				// A second short, as monitor.HoldsPending judges it.
+				params.HoldReleaseSec = max(0, int64(r.now().Sub(*prom.WritableAt)/time.Second)-1)
+			}
 		}
 		err = r.promoteCmdErr(oldID, r.d.Hub.Call(cctx, oldID, "mysql.quarantine", params, &res))
 		cancel()
@@ -1984,6 +2015,7 @@ func (r *Runner) OnOnline(serverID int64) {
 	r.wg.Add(6)
 	r.mu.Unlock()
 	r.forgetDebtTry(serverID)
+	r.markConnected(serverID)
 	go func() {
 		defer r.wg.Done()
 		if err := r.PayReleaseDebt(r.base, serverID); err != nil {
@@ -2000,6 +2032,7 @@ func (r *Runner) OnOnline(serverID int64) {
 	}()
 	go func() {
 		defer r.wg.Done()
+		defer r.connectHandled(serverID)
 		r.onOnline(serverID)
 	}()
 	// The end of an approval the agent is owed is sent on a goroutine of
@@ -2168,6 +2201,7 @@ func autoInventoryOutcome(err error, name func(int64) string) string {
 // connected.
 func (r *Runner) onOnline(serverID int64) {
 	if _, ok := r.pendingQuarantine(serverID); ok {
+		r.awaitConnectReport(serverID)
 		r.sendPendingQuarantine(serverID)
 		return
 	}
@@ -2270,10 +2304,10 @@ func (r *Runner) ConfirmCutover(topologyID int64) (warning string, err error) {
 				r.nameOf(prom.OldMasterServerID))
 			if v, ok := r.view(prom.OldMasterServerID); ok && monitor.HoldsPending(v.Snap, v.ReceivedAt, prom) {
 				// P842.
-				warning = fmt.Sprintf("Master lama %s belum dikarantina: agent-nya melaporkan root membuka server itu "+
-					"sesudah promote selesai, jadi panel tidak mengirim karantina ke sana selama laporan itu. Pastikan "+
-					"aplikasi hanya menulis ke satu server; bila server itu harus dikunci, tekan \"Pasang karantina lagi\" di "+
-					"halaman server itu.", r.nameOf(prom.OldMasterServerID))
+				warning = fmt.Sprintf("Master lama %s belum dikarantina: %s, jadi panel tidak mengirim karantina ke "+
+					"sana selama laporan itu. Pastikan aplikasi hanya menulis ke satu server; bila server itu harus "+
+					"dikunci, %s.", r.nameOf(prom.OldMasterServerID), monitor.HeldBecause(v.Snap),
+					r.quarantineExit(prom.OldMasterServerID, prom, v.Snap))
 			}
 		}
 	case !errors.Is(err, store.ErrNotFound):
@@ -2418,6 +2452,10 @@ func (r *Runner) markQuarantine(promID, oldID int64, pending bool, detail string
 		state = QuarantineStatePending
 	}
 	r.editPromotionServer(promID, oldID, func(old PromotionServer) PromotionServer {
+		// A delivered quarantine never becomes pending again.
+		if pending && old.Role == PromotionOldMaster && old.State == QuarantineStateDone {
+			return old
+		}
 		s := PromotionServer{ServerID: oldID, Role: PromotionOldMaster, State: state, Detail: redact.Quotes(detail),
 			TriedAt: tried, Refused: refused, Recorded: slices.Contains(recorded, true)}
 		if old.Role == PromotionOldMaster {

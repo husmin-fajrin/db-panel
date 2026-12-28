@@ -114,9 +114,59 @@ func (r *Runner) pendingQuarantine(serverID int64) (send func(ctx context.Contex
 				"server_id", serverID, "master_id", topo.MasterServerID)
 		}
 		_, err := r.sendQuarantine(ctx, prom.ID, serverID, topo.MasterServerID, topo.SourceHost, topo.SourcePort,
-			topo.ReplUser, password)
+			topo.ReplUser, password, false)
 		return err
 	}, true
+}
+
+// connectReportWait bounds how long the quarantine sent at a connect waits
+// for the report the connect brings (monitor.configure), which shows a
+// release root made while the agent was away. Without it the send goes.
+const connectReportWait = 5 * time.Second
+
+// markConnected marks serverID as connected now; awaitConnectReport waits for a
+// report received since, and connectHandled ends the mark.
+func (r *Runner) markConnected(serverID int64) {
+	r.retryMu.Lock()
+	defer r.retryMu.Unlock()
+	r.awaiting[serverID] = r.now()
+}
+
+func (r *Runner) connectHandled(serverID int64) {
+	r.retryMu.Lock()
+	defer r.retryMu.Unlock()
+	delete(r.awaiting, serverID)
+}
+
+func (r *Runner) awaitingReport(serverID int64) bool {
+	r.retryMu.Lock()
+	defer r.retryMu.Unlock()
+	_, ok := r.awaiting[serverID]
+	return ok
+}
+
+func (r *Runner) awaitConnectReport(serverID int64) {
+	r.retryMu.Lock()
+	since, ok := r.awaiting[serverID]
+	r.retryMu.Unlock()
+	if !ok {
+		return
+	}
+	bound := time.After(r.connectWait)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if v, ok := r.view(serverID); ok && v.Snap != nil && !v.ArrivedAt.Before(since) {
+			return
+		}
+		select {
+		case <-r.base.Done():
+			return
+		case <-bound:
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // sendPendingQuarantine sends serverID the quarantine it is owed: under its
@@ -308,7 +358,7 @@ func (r *Runner) quarantineRetryPass() {
 			continue
 		}
 		owed[srv.ID] = true
-		if !r.d.Hub.IsOnline(srv.ID) || r.holdPending(srv.ID) || !r.claimRetry(srv.ID, now) {
+		if !r.d.Hub.IsOnline(srv.ID) || r.holdPending(srv.ID) || r.awaitingReport(srv.ID) || !r.claimRetry(srv.ID, now) {
 			continue
 		}
 		r.mu.Lock()

@@ -106,6 +106,26 @@ func (p *Pins) recordRootReleaseLocked() error {
 	return writePin(p.path(RootReleaseFile), fmt.Sprintf("%s@%d", id, time.Now().Unix()))
 }
 
+// textPendingRefused is P850: a pending quarantine refused over a release.
+const textPendingRefused = "karantina ditolak: root membuka server ini atau mengubah perannya sesudah promote itu, " +
+	"dan pengiriman ini bukan atas tombol operator; server ini tidak diubah"
+
+// allowPendingQuarantine refuses a pending quarantine the operator did not
+// ask for (proto.QuarantineParams.HoldReleaseSec) when root released this
+// server within the last within seconds: taking it would lock a server
+// opened on purpose and erase the record of that. Anything unreadable or of
+// unknown time refuses nothing.
+func (p *Pins) allowPendingQuarantine(within int64) error {
+	if within <= 0 {
+		return nil
+	}
+	state, _, released, at := p.QuarantineRecords()
+	if state == proto.QuarantineRecordsOK && released != "" && at != 0 && time.Now().Unix()-at < within {
+		return &commands.ParamError{Msg: textPendingRefused}
+	}
+	return nil
+}
+
 // textAutomaticRefused is P801: the panel's own re-send refused because
 // this agent cannot prove the server is back as it was before the
 // promotion; why.

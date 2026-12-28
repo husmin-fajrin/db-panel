@@ -151,6 +151,21 @@ func TestQuarantineCommandRecordsAndRefusesAutomatic(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A send of a pending quarantine (HoldReleaseSec) is refused over a
+	// release made within that time, which stays on record; an older one
+	// does not count.
+	if err := r.d.Pins().SetRole("master"); err != nil {
+		t.Fatal(err)
+	}
+	held := quarantineParams
+	held.PromotionID, held.HoldReleaseSec = "8-2000", 600
+	wantRefused(t, "pending send over a release", r.quarantine(held), "bukan atas tombol operator")
+	wantRecords(t, r.d.Pins(), "after the refused send", proto.QuarantineRecordsOK, "8-2000", "8-2000")
+	writeRelease(t, r.dir, "8-2000", time.Now().Add(-time.Hour))
+	if resp := r.quarantine(held); !resp.OK {
+		t.Fatalf("pending send over an older release = %+v", resp)
+	}
+
 	// Root releases it; the button quarantines it again and takes the
 	// release back.
 	if err := r.d.Pins().SetRole("master"); err != nil {

@@ -326,9 +326,9 @@ func (m *Monitor) partialMessage(topo store.Topology, p store.Promotion) string 
 			m.serverName(p.NewMasterServerID), m.serverName(p.OldMasterServerID)) + retryAdvice
 	case oldMasterState(p) == quarantineStatePending && m.holdsPending(p):
 		// P843.
-		return head + fmt.Sprintf("master lama %s belum dikarantina: agent-nya melaporkan root membukanya sesudah "+
-			"promote selesai, jadi panel tidak mengirim karantina ke sana; pastikan aplikasi hanya menulis ke satu server. ",
-			m.serverName(p.OldMasterServerID)) + retryAdvice
+		return head + fmt.Sprintf("master lama %s belum dikarantina: %s, jadi panel tidak mengirim karantina ke sana; "+
+			"Ulangi pun tidak; pastikan aplikasi hanya menulis ke satu server. ",
+			m.serverName(p.OldMasterServerID), HeldBecause(m.servers[p.OldMasterServerID].snap)) + retryAdvice
 	case oldMasterState(p) == quarantineStatePending:
 		// P807.
 		return head + fmt.Sprintf("master lama %s belum dikarantina karena agent-nya belum terjangkau atau menolak "+

@@ -182,7 +182,7 @@ func TestHeldPendingQuarantinePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished := time.Now().Add(-time.Hour)
-	prom.StartedAt, prom.FinishedAt = finished.Add(-time.Minute), &finished
+	prom.StartedAt, prom.FinishedAt, prom.WritableAt = finished.Add(-time.Minute), &finished, &finished
 	prom.ReplicasJSON = `[{"server_id":1,"role":"old_master","state":"quarantine_pending","tried_at":"` +
 		finished.UTC().Format(time.RFC3339) + `"}]`
 	if err := e.st.UpdatePromotion(prom); err != nil {
@@ -207,4 +207,12 @@ func TestHeldPendingQuarantinePage(t *testing.T) {
 	rec = e.do("GET", "/masters/"+strconv.FormatInt(prom.NewMasterServerID, 10)+"/cutover", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, "Master lama belum dikarantina: agent-nya melaporkan root membukanya")
+
+	// Held, but not open: not called open.
+	snap.RolePin, snap.ReadOnly, snap.SuperReadOnly = "replica", true, true
+	rec = e.do("GET", "/masters/"+strconv.FormatInt(prom.NewMasterServerID, 10)+"/cutover", nil, c)
+	wantBody(t, rec, "Master lama belum dikarantina: agent-nya mencatat root mengubah perannya")
+	if strings.Contains(rec.Body.String(), "root membukanya") {
+		t.Fatal("banner calls a closed server opened")
+	}
 }

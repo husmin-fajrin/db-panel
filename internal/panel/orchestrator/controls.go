@@ -591,11 +591,6 @@ var (
 	ErrQuarantinePending = errors.New("master lama ini belum dikarantina karena agent-nya belum terjangkau atau " +
 		"menolak karantina; " + // P804
 		"hapus hanya bila server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)")
-	// ErrQuarantineHeld is ErrQuarantinePending while the quarantine is held
-	// back because root opened the server (holdPending).
-	ErrQuarantineHeld error = heldPending("master lama ini belum dikarantina karena agent-nya melaporkan root " +
-		"membukanya sesudah promote selesai; tekan \"Pasang karantina lagi\" bila harus dikunci, atau hapus hanya bila " +
-		"server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)") // P841
 	// ErrNotQuarantinePending: DeleteUnquarantined of a server whose
 	// quarantine is not pending (not a quarantined old master, or one
 	// whose quarantine reached it).
@@ -683,7 +678,10 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool, hold promot
 		switch {
 		case pending && !unquarantined:
 			if v, ok := r.view(serverID); ok && monitor.HoldsPending(v.Snap, v.ReceivedAt, prom) {
-				return ErrQuarantineHeld
+				// P841; monitor.HeldBecause, quarantineExit.
+				return heldPending(fmt.Sprintf("master lama ini belum dikarantina karena %s; bila harus dikunci, %s, atau "+
+					"hapus hanya bila server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)",
+					monitor.HeldBecause(v.Snap), r.quarantineExit(serverID, prom, v.Snap)))
 			}
 			return ErrQuarantinePending
 		case !pending && unquarantined:

@@ -64,9 +64,9 @@ const (
 		"kemungkinan mesinnya dipulihkan dari salinan atau snapshot dari sebelum promote."
 	// textReturnedNeverAuto is P839.
 	textReturnedNeverAuto = "Panel tidak menguncinya sendiri; Anda yang memutuskan."
-	// textReturnedPendingHead is P840; the server.
-	textReturnedPendingHead = "Server %s, master lama sebuah promote yang belum dikarantina, melapor terbuka: agent-nya " +
-		"mencatat root membukanya sesudah promote selesai, jadi panel tidak mengirim karantina ke sana selama laporan itu."
+	// textReturnedPendingHead is P840; the server, monitor.HeldBecause.
+	textReturnedPendingHead = "Server %s, master lama sebuah promote yang belum dikarantina: %s, jadi panel tidak " +
+		"mengirim karantina ke sana selama laporan itu."
 	// textReturnedOtherRole is P784; the pinned role, the new master.
 	textReturnedOtherRole = `Tombol "Pasang karantina lagi" tidak bisa dipakai karena peran yang dipin di server itu %s. ` +
 		"Bila server itu harus dikunci, jalankan di server itu: sudo dbpanel agent set-role quarantined, lalu sudo " +
@@ -265,7 +265,12 @@ func (r *Runner) tellReturned(serverID int64, prom store.Promotion, v monitor.Vi
 	if pending {
 		head = textReturnedPendingHead
 	}
-	parts := []string{fmt.Sprintf(head, r.nameOf(serverID)), textReturnedWrites}
+	broken, _ := monitor.QuarantineReading(snap)
+	first := fmt.Sprintf(head, r.nameOf(serverID))
+	if pending {
+		first = fmt.Sprintf(head, r.nameOf(serverID), monitor.HeldBecause(snap))
+	}
+	parts := []string{first, textReturnedWrites}
 	// What the panel does by itself, and how to leave the server open.
 	rest := func() {
 		if !decided {
@@ -296,6 +301,8 @@ func (r *Runner) tellReturned(serverID int64, prom store.Promotion, v monitor.Vi
 			}
 		}
 		switch {
+		// Held and not open: nothing to leave open or to acknowledge.
+		case pending && !broken:
 		case released:
 			parts = append(parts, textReturnedKeepReleased)
 		case r.deleteOffered(serverID):
@@ -632,5 +639,23 @@ func (r *Runner) RequarantineOldMaster(ctx context.Context, serverID int64) (pro
 		return res, err
 	}
 	return r.sendQuarantine(ctx, prom.ID, serverID, topo.MasterServerID, topo.SourceHost, topo.SourcePort,
-		topo.ReplUser, password)
+		topo.ReplUser, password, true)
+}
+
+// quarantineExit is how a held server is locked: the button where it is shown and
+// accepted (agent connected, pins readable, role neither replica nor
+// unassigned), else root's commands there.
+func (r *Runner) quarantineExit(serverID int64, prom store.Promotion, snap *proto.HealthSnapshot) string {
+	if r.d.Hub.IsOnline(serverID) && snap.PinError == "" && snap.RolePin != store.RoleReplica &&
+		snap.RolePin != store.RoleUnassigned {
+		return `tekan "Pasang karantina lagi" di halaman server itu`
+	}
+	address := "<host:port master baru>"
+	if topo, err := r.d.Store.GetTopology(prom.TopologyID); err == nil && topo.MasterServerID != 0 &&
+		topo.MasterServerID != serverID {
+		address = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+	}
+	// P855.
+	return fmt.Sprintf("jalankan di server itu: sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent "+
+		"set-source %s", address)
 }

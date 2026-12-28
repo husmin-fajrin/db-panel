@@ -82,6 +82,9 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 				return nil, err
 			}
 		}
+		if err := d.pins.allowPendingQuarantine(p.HoldReleaseSec); err != nil {
+			return nil, err
+		}
 		res, err := d.quarantine(ctx, h, p.NewMaster)
 		if err != nil {
 			return nil, err

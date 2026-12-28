@@ -2566,6 +2566,13 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
   ditolak dan replika dibiarkan seperti semula: master yang hidup bukan
   keadaan darurat. Konfirmasi meminta kata sandi dan nama master lama.
 
+Sesudah promote darurat selagi master lama tidak tersambung, karantinanya
+menunggu. Begitu server itu kembali, panel langsung menguncinya; memang
+begitu dirancang. Bila kelak master baru rusak dan Anda memutuskan memakai
+server lama lagi, jalankan dulu di server lama itu: `sudo dbpanel agent
+set-role master`. Tanpa perintah itu, panel menguncinya begitu master baru
+kembali.
+
 Promote, terencana maupun darurat, memeriksa dulu apakah ada backup yang
 memegang kunci backup MySQL di replika yang akan menjadi master (`LOCK
 INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada, atau pada promote
@@ -4783,30 +4790,57 @@ melihatnya, jadi mengunci sendiri bisa mengunci server yang sedang dipakai
 aplikasi.
 
 Karantina yang belum tercatat terpasang (tertunda) lain: panel mengirimnya
-setiap kali agent server itu tersambung, dan berkala selama belum berhasil,
-tanpa menunggu laporan. Termasuk di sini server yang sudah menerima karantina
-tetapi jawabannya hilang, lalu dipulihkan dari salinan lama. Satu pengecualian:
-bila laporan terakhir yang dipegang panel jelas menunjukkan root membukanya
-sesudah promote selesai, karantina tidak dikirim, dan peringatan serta tombolnya
-muncul: "Server <server>, master lama sebuah promote yang belum dikarantina,
-melapor terbuka: agent-nya mencatat root membukanya sesudah promote selesai, jadi
-panel tidak mengirim karantina ke sana selama laporan itu.". Pembukaan selama
-promote belum selesai, catatan yang tidak terbaca atau tanpa waktu, agent versi
-lama, dan tidak adanya laporan tidak menahan apa pun. Dalam keadaan tertahan itu
-halaman pengalihan berkata "Master lama belum dikarantina: agent-nya melaporkan
-root membukanya sesudah promote selesai, jadi panel tidak mengirim karantina ke
-sana. Pastikan aplikasi hanya menulis ke satu server.", "Sudah saya alihkan"
-menjawab "Master lama <server> belum dikarantina: agent-nya melaporkan root
-membuka server itu sesudah promote selesai, jadi panel tidak mengirim karantina
-ke sana selama laporan itu. Pastikan aplikasi hanya menulis ke satu server; bila
-server itu harus dikunci, tekan "Pasang karantina lagi" di halaman server itu.",
-peringatan promote yang selesai sebagian menyebut "master lama <server> belum
-dikarantina: agent-nya melaporkan root membukanya sesudah promote selesai, jadi
-panel tidak mengirim karantina ke sana; pastikan aplikasi hanya menulis ke satu
-server.", dan Hapus server ditolak dengan "master lama ini belum dikarantina
-karena agent-nya melaporkan root membukanya sesudah promote selesai; tekan
-"Pasang karantina lagi" bila harus dikunci, atau hapus hanya bila server itu
-sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)".
+setiap kali agent server itu tersambung, dan berkala selama belum berhasil.
+Saat tersambung, panel menunggu laporan pertama agent itu paling lama 5 detik;
+bila tidak ada laporan atau tidak terbaca, karantina tetap dikirim. Termasuk di
+sini server yang sudah menerima karantina tetapi jawabannya hilang, lalu
+dipulihkan dari salinan lama. Satu pengecualian: bila laporan terakhir yang
+dipegang panel jelas menunjukkan root membuka server itu atau mengubah perannya
+sesudah master baru bisa ditulisi, karantina tidak dikirim, dan peringatan serta
+tombolnya muncul. Agent juga menolak sendiri kiriman yang tidak atas tombol
+operator bila ia mencatat pembukaan seperti itu: "karantina ditolak: root membuka
+server ini atau mengubah perannya sesudah promote itu, dan pengiriman ini bukan
+atas tombol operator; server ini tidak diubah". "Ulangi dari tahap ini" pada
+promote yang selesai sebagian mengikuti aturan yang sama: tidak mengirim
+karantina ke server yang tertahan (log pekerjaannya: "Karantina tidak dikirim ke
+master lama <server>: agent-nya melaporkan root membukanya atau mengubah
+perannya sesudah master baru bisa ditulisi. Ulangi tidak menguncinya; pastikan
+aplikasi hanya menulis ke satu server."), dan tidak mengirim ulang karantina
+yang sudah terpasang. Pembukaan sebelum master baru bisa ditulisi, catatan yang
+tidak terbaca atau tanpa waktu, agent versi lama, dan tidak adanya laporan tidak
+menahan apa pun.
+
+Teks keadaan tertahan menyebut sebabnya menurut laporan terakhir: selama server
+itu terbaca terbuka, "agent-nya melaporkan root membuka server itu sesudah
+master baru bisa ditulisi"; selain itu (misalnya sesudah `set-role replica` atau
+`set-role unassigned` dengan MySQL baca-saja atau mati), "agent-nya mencatat
+root mengubah perannya (unlock-master atau set-role) sesudah master baru bisa
+ditulisi". Jalan untuk menguncinya juga mengikuti keadaan: tombol "Pasang
+karantina lagi" bila tombol itu ada (agent tersambung, pin terbaca, peran bukan
+`replica` atau `unassigned`), selain itu "jalankan di server itu: sudo dbpanel
+agent set-role quarantined, lalu sudo dbpanel agent set-source <host:port master
+baru>".
+
+- Peringatannya: "Server <server>, master lama sebuah promote yang belum
+  dikarantina: <sebab>, jadi panel tidak mengirim karantina ke sana selama
+  laporan itu.".
+- Halaman pengalihan: "Master lama belum dikarantina: agent-nya melaporkan root
+  membukanya sesudah master baru bisa ditulisi, jadi panel tidak mengirim
+  karantina ke sana. Pastikan aplikasi hanya menulis ke satu server.", atau bila
+  tidak terbaca terbuka: "Master lama belum dikarantina: agent-nya mencatat root
+  mengubah perannya (unlock-master atau set-role) sesudah master baru bisa
+  ditulisi, jadi panel tidak mengirim karantina ke sana. Pastikan aplikasi hanya
+  menulis ke satu server; cara menguncinya ada di halaman server itu.".
+- "Sudah saya alihkan" menjawab: "Master lama <server> belum dikarantina:
+  <sebab>, jadi panel tidak mengirim karantina ke sana selama laporan itu.
+  Pastikan aplikasi hanya menulis ke satu server; bila server itu harus
+  dikunci, <jalan>.".
+- Peringatan promote yang selesai sebagian: "master lama <server> belum
+  dikarantina: <sebab>, jadi panel tidak mengirim karantina ke sana; Ulangi pun
+  tidak; pastikan aplikasi hanya menulis ke satu server.".
+- Hapus server ditolak dengan: "master lama ini belum dikarantina karena
+  <sebab>; bila harus dikunci, <jalan>, atau hapus hanya bila server itu sudah
+  mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)".
 
 Agent mencatat pembukaan oleh root, beserta waktunya, pada `unlock-master` dan
 pada `set-role` ke peran selain `quarantined`. Catatan dari sebelum promote
@@ -4847,7 +4881,8 @@ menulis ke sini", "Master lama setelah promote, terbuka: root
 membukanya dengan sengaja dan panel tidak menguncinya; pastikan aplikasi hanya
 menulis ke satu server", "Master lama setelah promote yang belum
 dikarantina, dibuka root dengan sengaja; karantinanya tidak dikirim selama agent
-melaporkan pembukaan itu", "Master lama setelah
+melaporkan pembukaan itu", "Master lama setelah promote yang belum dikarantina,
+perannya diubah root; karantinanya tidak dikirim selama agent melaporkan itu", "Master lama setelah
 promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui", "Master lama setelah
 promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu <peran>,
 bukan quarantined", atau "Master lama setelah promote; sedang dibangun ulang
@@ -4864,8 +4899,11 @@ dibuka root: "Server ini master lama dari sebuah promote yang dibuka root dengan
 sengaja. Panel tidak menguncinya, dan tulisan yang masuk ke sini tidak ada di
 master baru." (saran: "Pastikan aplikasi hanya menulis ke satu server"); "Server
 ini master lama dari sebuah promote yang belum dikarantina. Agent-nya melaporkan
-root membukanya dengan sengaja sesudah promote selesai; selama laporan itu, panel
-tidak mengirim karantina ke sana." (saran: "Bila
+root membukanya dengan sengaja sesudah master baru bisa ditulisi; selama laporan
+itu, panel tidak mengirim karantina ke sana." atau "Server ini master lama dari
+sebuah promote yang belum dikarantina. Agent-nya mencatat root mengubah perannya
+sesudah master baru bisa ditulisi; selama laporan itu, panel tidak mengirim
+karantina ke sana." (saran: "Bila
 server ini harus dikunci, jalankan di server ini: sudo dbpanel agent set-role
 quarantined, lalu sudo dbpanel agent set-source dengan alamat dan port master
 baru"); dan yang belum diketahui: "Server ini master lama dari sebuah promote.

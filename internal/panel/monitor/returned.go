@@ -52,13 +52,13 @@ func ReleasedSince(snap *proto.HealthSnapshot, received time.Time, prom store.Pr
 // which the panel itself may advise, does not count; neither does anything
 // unreadable or of unknown time.
 func HoldsPending(snap *proto.HealthSnapshot, received time.Time, prom store.Promotion) bool {
-	if snap == nil || prom.FinishedAt == nil || snap.QuarantineRecords != proto.QuarantineRecordsOK ||
+	if snap == nil || prom.WritableAt == nil || snap.QuarantineRecords != proto.QuarantineRecordsOK ||
 		snap.RootRelease == "" || snap.RootReleaseAt == 0 || snap.ClockUnixMS == 0 {
 		return false
 	}
 	age := time.Duration(snap.ClockUnixMS/1000-snap.RootReleaseAt) * time.Second
 	// Both sides are whole seconds: a release at the edge does not count.
-	return age < received.Sub(*prom.FinishedAt)-time.Second
+	return age < received.Sub(*prom.WritableAt)-time.Second
 }
 
 // holdsPending is HoldsPending of the last report held of p's old master. The
@@ -66,6 +66,17 @@ func HoldsPending(snap *proto.HealthSnapshot, received time.Time, prom store.Pro
 func (m *Monitor) holdsPending(p store.Promotion) bool {
 	s := m.servers[p.OldMasterServerID]
 	return s != nil && HoldsPending(s.snap, s.receivedAt, p)
+}
+
+// HeldBecause words why a pending quarantine is held back (HoldsPending):
+// "opened" only while snap reads open (QuarantineReading).
+func HeldBecause(snap *proto.HealthSnapshot) string {
+	if broken, _ := QuarantineReading(snap); broken {
+		// Part of P840-P843.
+		return "agent-nya melaporkan root membukanya sesudah master baru bisa ditulisi"
+	}
+	// P854.
+	return "agent-nya mencatat root mengubah perannya (unlock-master atau set-role) sesudah master baru bisa ditulisi"
 }
 
 // QuarantineReading reads a report of a quarantined server. broken: it shows
@@ -96,6 +107,9 @@ const (
 	// textPendingReleasedStatus is P835.
 	textPendingReleasedStatus = "Master lama setelah promote yang belum dikarantina, dibuka root dengan sengaja; " +
 		"karantinanya tidak dikirim selama agent melaporkan pembukaan itu"
+	// textPendingRoleStatus is P852: the same, the server not open now.
+	textPendingRoleStatus = "Master lama setelah promote yang belum dikarantina, perannya diubah root; karantinanya " +
+		"tidak dikirim selama agent melaporkan itu"
 	// textUnknownStatus is P822.
 	textUnknownStatus = "Master lama setelah promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui"
 	// textOtherPinStatus is P773, before the pinned role and textOtherPinStatusEnd.
@@ -133,10 +147,17 @@ var (
 	expPendingReleased = Explanation{
 		// P836.
 		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Agent-nya melaporkan root " +
-			"membukanya dengan sengaja sesudah promote selesai; selama laporan itu, panel tidak mengirim karantina ke sana.",
+			"membukanya dengan sengaja sesudah master baru bisa ditulisi; selama laporan itu, panel tidak mengirim " +
+			"karantina ke sana.",
 		// P826.
 		Advice: "Bila server ini harus dikunci, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu " +
 			"sudo dbpanel agent set-source dengan alamat dan port master baru",
+	}
+	expPendingRole = Explanation{
+		// P853.
+		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Agent-nya mencatat root mengubah " +
+			"perannya sesudah master baru bisa ditulisi; selama laporan itu, panel tidak mengirim karantina ke sana.",
+		Advice: expPendingReleased.Advice,
 	}
 	expUnknown = Explanation{
 		// P827.
@@ -163,6 +184,8 @@ func ExplainQuarantine(st Status) (Explanation, bool) {
 		return expReleased, true
 	case st.Detail == textPendingReleasedStatus:
 		return expPendingReleased, true
+	case st.Detail == textPendingRoleStatus:
+		return expPendingRole, true
 	case st.Detail == textUnknownStatus:
 		return expUnknown, true
 	case strings.HasPrefix(st.Detail, textOtherPinStatus):
@@ -208,7 +231,11 @@ func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fro
 		// The last report held, as the send itself judges it: also with the
 		// agent away.
 		if HoldsPending(s.snap, s.receivedAt, s.promotion) {
-			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: textPendingReleasedStatus}
+			detail := textPendingReleasedStatus
+			if broken, _ := QuarantineReading(s.snap); !broken {
+				detail = textPendingRoleStatus
+			}
+			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: detail}
 		}
 		return st
 	}

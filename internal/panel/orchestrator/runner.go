@@ -287,6 +287,11 @@ type Runner struct {
 	// once (retryOnce).
 	retryMu sync.Mutex
 	retries map[int64]*quarantineDue
+	// connectWait is connectReportWait. awaiting holds when each agent
+	// connected, while its pending quarantine waits for the report of that
+	// connect (guarded by retryMu).
+	connectWait time.Duration
+	awaiting    map[int64]time.Time
 	// again: the schedule of the quarantines the panel puts again by itself
 	// (quarantine_again.go); guarded by retryMu, like deleting, the
 	// servers being deleted.
@@ -354,7 +359,7 @@ func New(d Deps) *Runner {
 		offlineGrace: defaultOfflineGrace, pollEvery: defaultPollEvery, catchUpMax: defaultCatchUpMax,
 		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse, viewReuse: sentBoxReuse,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
-		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
+		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, connectWait: connectReportWait, awaiting: make(map[int64]time.Time), retries: make(map[int64]*quarantineDue),
 		again: make(map[int64]*againState), deleting: make(map[int64]bool),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
 	}

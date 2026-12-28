@@ -687,6 +687,10 @@ type QuarantineParams struct {
 	// clock. With Automatic, a release recorded longer ago than that is from
 	// before it and does not count. 0: unknown, every release counts.
 	PromotedAgoSec int64 `json:"promoted_ago_sec,omitempty"`
+	// HoldReleaseSec, set on a pending quarantine the operator did not ask
+	// for: refuse when root released this server within that many seconds,
+	// so that the record of it stays. 0: no such check.
+	HoldReleaseSec int64 `json:"hold_release_sec,omitempty"`
 }
 
 // QuarantineResult is the answer to mysql.quarantine. Applied is false

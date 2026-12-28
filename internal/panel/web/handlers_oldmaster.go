@@ -257,6 +257,7 @@ type cutoverPage struct {
 	WritePause        string
 	QuarantinePending bool
 	QuarantineHeld    bool // pending and held back (monitor.HoldsPending)
+	HeldNotOpen       bool // held, and the server does not read open
 	OldConns          connectionsView
 	NewConns          connectionsView
 	EveryMS           int
@@ -295,6 +296,8 @@ func (a *app) renderCutover(w http.ResponseWriter, r *http.Request, status int, 
 		p.QuarantinePending = orchestrator.QuarantinePending(prom)
 		if v, ok := a.Monitor.View(prom.OldMasterServerID); ok && p.QuarantinePending {
 			p.QuarantineHeld = monitor.HoldsPending(v.Snap, v.ReceivedAt, prom)
+			broken, _ := monitor.QuarantineReading(v.Snap)
+			p.HeldNotOpen = p.QuarantineHeld && !broken
 		}
 		if p.Planned && prom.LockAt != nil && prom.FinishedAt != nil {
 			p.WritePause = fmtDuration(int64(prom.FinishedAt.Sub(*prom.LockAt).Seconds()))

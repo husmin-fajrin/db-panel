@@ -18,19 +18,22 @@ type Promotion struct {
 	ReplicasJSON, LeftoverJSON                           string
 	StartedAt                                            time.Time
 	FinishedAt, CutoverConfirmedAt, LockAt               *time.Time
+	// WritableAt is when the promote first made the new master writable;
+	// kept once, never rewritten by a retry.
+	WritableAt *time.Time
 }
 
 const promotionColumns = `id, topology_id, mode, old_master_server_id, new_master_server_id, started_at, finished_at,
-	cutover_confirmed_at, lock_at, last_master_gtid, new_master_gtid, replicas_json, leftover_json, status, job_id`
+	cutover_confirmed_at, lock_at, last_master_gtid, new_master_gtid, replicas_json, leftover_json, status, job_id, writable_at`
 
 func scanPromotion(r rowScanner) (Promotion, error) {
 	var (
-		p                         Promotion
-		started                   string
-		finished, confirmed, lock sql.NullString
+		p                                   Promotion
+		started                             string
+		finished, confirmed, lock, writable sql.NullString
 	)
 	if err := r.Scan(&p.ID, &p.TopologyID, &p.Mode, &p.OldMasterServerID, &p.NewMasterServerID, &started, &finished,
-		&confirmed, &lock, &p.LastMasterGTID, &p.NewMasterGTID, &p.ReplicasJSON, &p.LeftoverJSON, &p.Status, &p.JobID); err != nil {
+		&confirmed, &lock, &p.LastMasterGTID, &p.NewMasterGTID, &p.ReplicasJSON, &p.LeftoverJSON, &p.Status, &p.JobID, &writable); err != nil {
 		return Promotion{}, err
 	}
 	var err error
@@ -40,7 +43,7 @@ func scanPromotion(r rowScanner) (Promotion, error) {
 	for _, f := range []struct {
 		in  sql.NullString
 		out **time.Time
-	}{{finished, &p.FinishedAt}, {confirmed, &p.CutoverConfirmedAt}, {lock, &p.LockAt}} {
+	}{{finished, &p.FinishedAt}, {confirmed, &p.CutoverConfirmedAt}, {lock, &p.LockAt}, {writable, &p.WritableAt}} {
 		if !f.in.Valid {
 			continue
 		}
@@ -70,11 +73,11 @@ func (s *Store) AddPromotion(p Promotion) (int64, error) {
 		p.ReplicasJSON = "[]"
 	}
 	res, err := s.db.Exec(`INSERT INTO promotions (topology_id, mode, old_master_server_id, new_master_server_id, started_at,
-		finished_at, cutover_confirmed_at, lock_at, last_master_gtid, new_master_gtid, replicas_json, leftover_json, status, job_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		finished_at, cutover_confirmed_at, lock_at, last_master_gtid, new_master_gtid, replicas_json, leftover_json, status, job_id, writable_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.TopologyID, p.Mode, p.OldMasterServerID, p.NewMasterServerID, formatTime(p.StartedAt),
 		nullableTime(p.FinishedAt), nullableTime(p.CutoverConfirmedAt), nullableTime(p.LockAt),
-		p.LastMasterGTID, p.NewMasterGTID, p.ReplicasJSON, p.LeftoverJSON, p.Status, p.JobID)
+		p.LastMasterGTID, p.NewMasterGTID, p.ReplicasJSON, p.LeftoverJSON, p.Status, p.JobID, nullableTime(p.WritableAt))
 	if err != nil {
 		return 0, fmt.Errorf("insert promotion: %w", err)
 	}
@@ -90,10 +93,10 @@ func (s *Store) AddPromotion(p Promotion) (int64, error) {
 func (s *Store) UpdatePromotion(p Promotion) error {
 	return s.execOne(`UPDATE promotions SET topology_id = ?, mode = ?, old_master_server_id = ?, new_master_server_id = ?,
 		started_at = ?, finished_at = ?, cutover_confirmed_at = ?, lock_at = ?, last_master_gtid = ?, new_master_gtid = ?,
-		replicas_json = ?, leftover_json = ?, status = ?, job_id = ? WHERE id = ?`,
+		replicas_json = ?, leftover_json = ?, status = ?, job_id = ?, writable_at = ? WHERE id = ?`,
 		p.TopologyID, p.Mode, p.OldMasterServerID, p.NewMasterServerID, formatTime(p.StartedAt),
 		nullableTime(p.FinishedAt), nullableTime(p.CutoverConfirmedAt), nullableTime(p.LockAt),
-		p.LastMasterGTID, p.NewMasterGTID, p.ReplicasJSON, p.LeftoverJSON, p.Status, p.JobID, p.ID)
+		p.LastMasterGTID, p.NewMasterGTID, p.ReplicasJSON, p.LeftoverJSON, p.Status, p.JobID, nullableTime(p.WritableAt), p.ID)
 }
 
 func (s *Store) onePromotion(where string, arg int64) (Promotion, error) {

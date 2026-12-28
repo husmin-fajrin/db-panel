@@ -279,11 +279,13 @@ func TestPendingQuarantineRootReleased(t *testing.T) {
 		records    string
 		unfinished bool
 		held       bool
+		pin        string // "replica": held and not open
 	}{
-		"after the promote":  {time.Minute, "ok", false, true},
-		"before it finished": {time.Hour, "ok", false, false},
-		"promote unfinished": {time.Minute, "ok", true, false},
-		"records unreadable": {time.Minute, "unreadable", false, false},
+		"after the promote":  {time.Minute, "ok", false, true, ""},
+		"before it finished": {time.Hour, "ok", false, false, ""},
+		"promote unfinished": {time.Minute, "ok", true, false, ""},
+		"records unreadable": {time.Minute, "unreadable", false, false, ""},
+		"held, not open":     {time.Minute, "ok", false, true, "replica"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
@@ -294,7 +296,7 @@ func TestPendingQuarantineRootReleased(t *testing.T) {
 			}
 			finished := r.clk.Now()
 			if !c.unfinished {
-				p.FinishedAt = &finished
+				p.FinishedAt, p.WritableAt = &finished, &finished
 			}
 			p.ReplicasJSON = `[{"server_id":` + strconv.FormatInt(mID, 10) + `,"role":"old_master","state":"quarantine_pending"}]`
 			if err := r.st.UpdatePromotion(p); err != nil {
@@ -303,6 +305,9 @@ func TestPendingQuarantineRootReleased(t *testing.T) {
 			r.clk.Add(10 * time.Minute)
 			ma.setSnap(func(s *proto.HealthSnapshot) {
 				s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
+				if c.pin != "" {
+					s.RolePin, s.ReadOnly, s.SuperReadOnly = c.pin, true, true
+				}
 				s.ClockUnixMS = r.clk.Now().UnixMilli()
 				s.QuarantineRecords, s.RootRelease, s.RootReleaseAt = c.records, "unknown", r.clk.Now().Add(-c.age).Unix()
 			})
@@ -318,7 +323,17 @@ func TestPendingQuarantineRootReleased(t *testing.T) {
 				r.m.mu.Lock()
 				partial := r.m.partialMessage(topo, p)
 				r.m.mu.Unlock()
-				if c.held {
+				if c.held && !strings.Contains(partial, "tidak mengirim karantina ke sana; Ulangi pun tidak") {
+					t.Fatalf("partial %q does not say Ulangi sends no quarantine", partial)
+				}
+				if c.pin != "" {
+					exp, ok := ExplainQuarantine(st)
+					text := st.Detail + " " + exp.Text + " " + partial
+					if !ok || st.Severity != SevCrit || strings.Contains(text, "membuka") || strings.Contains(text, "dibuka") ||
+						!strings.Contains(exp.Advice, "set-role quarantined") {
+						t.Fatalf("status = %+v, explanation %+v, partial %q", st, exp, partial)
+					}
+				} else if c.held {
 					if st.Severity != SevCrit || st.Detail != textPendingReleasedStatus ||
 						strings.Contains(partial, "belum terjangkau") || !strings.Contains(partial, "membukanya") {
 						t.Fatalf("status = %+v, partial %q", st, partial)

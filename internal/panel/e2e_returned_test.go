@@ -195,6 +195,42 @@ func TestE2EPendingQuarantineSentRightAfterACheck(t *testing.T) {
 	wantQuarantineOnDisk(t, m)
 }
 
+// TestE2EPendingQuarantineReleasedWhileAway: the old master missed its
+// quarantine, and root opened it (set-role master) while its agent was away:
+// at the connect the panel waits for the report, warns, and does not lock it.
+func TestE2EPendingQuarantineReleasedWhileAway(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra, rb := e.p, e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	m.agent.stop(t)
+	killMySQL(t, m.inst)
+	for _, n := range []*e2eNode{ra, rb} {
+		waitStatus(t, p, n.srv(), healthmon.StatusDisconnected)
+	}
+	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	if job := waitJob(t, p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
+		t.Fatalf("emergency promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
+	}
+	// Release times are whole seconds: well after the new master opened.
+	time.Sleep(3 * time.Second)
+	restartMySQL(t, m.inst)
+	runCLI(t, m, 0, "set-role", "master", "--ya")
+	m.agent.start(t)
+	waitForWithin(t, e2eWait, "master_returned for the held quarantine", func() bool {
+		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
+		return open && strings.Contains(a.Message, "belum dikarantina")
+	})
+	// Several rounds of the panel.
+	time.Sleep(30 * time.Second)
+	if role := readPin(t, m.agent.dir, "role"); role != "master" {
+		t.Fatalf("role pin = %q: the panel locked what root opened", role)
+	}
+	if _, err := os.Stat(filepath.Join(m.agent.dir, mysql.RootReleaseFile)); err != nil {
+		t.Fatalf("the record of the release: %v", err)
+	}
+}
+
 // TestE2EReturnedNewMasterDeadNeverQuarantined: the old master is put back
 // while the new master is dead, as an admin restoring it on purpose: the
 // panel only warns, also after the new master returns.

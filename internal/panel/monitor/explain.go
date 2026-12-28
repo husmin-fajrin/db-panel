@@ -118,7 +118,10 @@ var expQuarantinePending = Explanation{
 		"menulis ke sana.",
 	Advice: "Jangan hidupkan MySQL server ini selama agent-nya tidak tersambung, dan pastikan tidak ada aplikasi yang " +
 		"menulis ke server ini. Panel mengirim karantina begitu agent tersambung dan mencobanya lagi berkala; bila agent menolak, " +
-		"ikuti Pesan dari agent di kotak Master lama",
+		"ikuti Pesan dari agent di kotak Master lama. " +
+		// P856.
+		"Bila kelak master baru rusak dan server ini yang akan dipakai lagi, jalankan dulu di server ini: sudo " +
+		"dbpanel agent set-role master; tanpa itu panel menguncinya begitu master baru kembali",
 }
 
 // ExplainStatus reads a status code that needs explaining by itself (the

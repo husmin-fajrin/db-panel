@@ -797,7 +797,7 @@ func TestPeerCredFailsClosed(t *testing.T) {
 		t.Fatalf("no certificate: %+v, %v", cred, err)
 	}
 	// The quarantine of the old master stays pending, and says why.
-	_, qerr := e.r.sendQuarantine(context.Background(), 0, g.m.id, g.c.id, "10.0.0.2", 3306, replUser, replPW)
+	_, qerr := e.r.sendQuarantine(context.Background(), 0, g.m.id, g.c.id, "10.0.0.2", 3306, replUser, replPW, false)
 	if qerr == nil || g.m.count("mysql.quarantine") != 0 {
 		t.Fatalf("quarantine: %v, sent %d times", qerr, g.m.count("mysql.quarantine"))
 	}

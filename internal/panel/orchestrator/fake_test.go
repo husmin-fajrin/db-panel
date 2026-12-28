@@ -531,6 +531,7 @@ func newEnv(t *testing.T) *env {
 		Logger: slog.New(slog.DiscardHandler), Now: time.Now, PublicHost: "203.0.113.7", MySQLCA: mysqlCA,
 		Health: e.health, PortProbe: closedPort})
 	e.r.offlineGrace = 300 * time.Millisecond
+	e.r.connectWait = 50 * time.Millisecond
 	e.r.pollEvery = 10 * time.Millisecond
 	l.r.Store(e.r)
 	t.Cleanup(func() {

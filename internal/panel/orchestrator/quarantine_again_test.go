@@ -475,7 +475,7 @@ func pendingAt(t *testing.T) (*promoteRig, *retryClock) {
 	clk.advance(time.Hour)
 	p := g.promotion()
 	finished := clk.Now().Add(-10 * time.Minute)
-	p.StartedAt, p.FinishedAt = clk.Now().Add(-50*time.Minute), &finished
+	p.StartedAt, p.FinishedAt, p.WritableAt = clk.Now().Add(-50*time.Minute), &finished, &finished
 	if err := g.e.st.UpdatePromotion(p); err != nil {
 		t.Fatal(err)
 	}
@@ -679,5 +679,241 @@ func TestPendingQuarantineHeldTexts(t *testing.T) {
 		if strings.Contains(text, "terjangkau") || !strings.Contains(text, "root membuka") {
 			t.Fatalf("text %q blames the agent or does not say root opened it", text)
 		}
+	}
+}
+
+// writableAt backdates when the new master became writable.
+func (g *promoteRig) writableAt(clk *retryClock, ago time.Duration) {
+	g.e.t.Helper()
+	p := g.promotion()
+	at := clk.Now().Add(-ago)
+	p.WritableAt = &at
+	if err := g.e.st.UpdatePromotion(p); err != nil {
+		g.e.t.Fatal(err)
+	}
+}
+
+// partialRig is a promote left partial: its quarantine failed and b was not
+// repointed.
+func partialRig(t *testing.T) (*promoteRig, *retryClock, string) {
+	t.Helper()
+	g := newPromoteRig(t)
+	e := g.e
+	e.alerts.st = e.st
+	e.r.connectWait = 50 * time.Millisecond
+	g.m.fail("mysql.quarantine", "master lama tidak menjawab")
+	g.b.fail("mysql.repoint", "replika menolak")
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobPartial)
+	if g.promotion().WritableAt == nil {
+		t.Fatal("the moment the new master became writable is not kept")
+	}
+	g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true, Recorded: true})
+	g.b.reply("mysql.repoint", proto.RepointResult{})
+	return g, &retryClock{}, id
+}
+
+// retried runs "Ulangi dari tahap ini" and waits for the job to succeed.
+func (g *promoteRig) retried(id string) {
+	g.e.t.Helper()
+	if err := g.e.r.Retry(id, JobAck{}); err != nil {
+		g.e.t.Fatalf("Retry: %v", err)
+	}
+	g.e.waitJob(id, store.JobSucceeded)
+}
+
+// TestRetryObeysHoldAndKeepsIt (R1): Ulangi does not send to a server root
+// opened; repairing a replica moves neither the hold nor the
+// acknowledgement.
+func TestRetryObeysHoldAndKeepsIt(t *testing.T) {
+	g, clk, id := partialRig(t)
+	e, ctx := g.e, context.Background()
+	g.writableAt(clk, 10*time.Minute)
+	writable := *g.promotion().WritableAt
+	g.reports(clk, g.m.id, releasedSnap(clk, 5*time.Minute))
+	pass(e)
+	if err := e.r.AcknowledgeOpen(ctx, g.m.id); err != nil {
+		t.Fatal(err)
+	}
+	before, told := g.sends(), len(e.alerts.returned)
+	g.retried(id)
+	pass(e)
+	if n := g.sends() - before; n != 0 || !g.pending() {
+		t.Fatalf("Ulangi: %d sends, pending %v", n, g.pending())
+	}
+	if got := g.promotion().WritableAt; got == nil || !got.Equal(writable) {
+		t.Fatalf("WritableAt = %v, want %v", got, writable)
+	}
+	if len(e.alerts.returned) != told {
+		t.Fatalf("alert back after Ulangi: %q", e.alerts.lastReturned())
+	}
+}
+
+// TestRetryRaisesTheHeldAlert: an unacknowledged hold met by Ulangi has its
+// alert.
+func TestRetryRaisesTheHeldAlert(t *testing.T) {
+	g, clk, id := partialRig(t)
+	g.writableAt(clk, 10*time.Minute)
+	g.reports(clk, g.m.id, releasedSnap(clk, 5*time.Minute))
+	before := g.sends()
+	g.retried(id)
+	if n := g.sends() - before; n != 0 {
+		t.Fatalf("Ulangi sent %d times", n)
+	}
+	if msg := g.e.alerts.lastReturned(); !strings.Contains(msg, "belum dikarantina") {
+		t.Fatalf("alert %q", msg)
+	}
+}
+
+// TestRetryNeverSendsDelivered (R1): a delivered quarantine is not sent by
+// Ulangi, and stays delivered.
+func TestRetryNeverSendsDelivered(t *testing.T) {
+	for name, offline := range map[string]bool{"agent online": false, "agent offline": true} {
+		t.Run(name, func(t *testing.T) {
+			g, _, id := partialRig(t)
+			g.h.answer(g.m.id, &masterSnap)
+			g.e.r.sendPendingQuarantine(g.m.id)
+			if g.pending() {
+				t.Fatal("not delivered")
+			}
+			g.m.fail("mysql.quarantine", "menolak")
+			if offline {
+				g.offline(g.m)
+			}
+			before := g.sends()
+			g.retried(id)
+			if n := g.sends() - before; n != 0 || g.pending() {
+				t.Fatalf("Ulangi: %d sends, pending %v", n, g.pending())
+			}
+		})
+	}
+}
+
+// TestHeldNotOpenNamesOnlyWhatWorks (R2): a held server that is not open is
+// not called open, and only exits offered for it are named.
+func TestHeldNotOpenNamesOnlyWhatWorks(t *testing.T) {
+	for name, pin := range map[string]string{"replica": "replica", "unassigned": "unassigned"} {
+		t.Run(name, func(t *testing.T) {
+			g, clk := pendingAt(t)
+			e, ctx := g.e, context.Background()
+			s := releasedSnap(clk, time.Minute)
+			s.RolePin, s.ReadOnly, s.SuperReadOnly = pin, true, true
+			g.reports(clk, g.m.id, s)
+			g.m.attach()
+			pass(e)
+			msg := e.alerts.lastReturned()
+			for _, part := range []string{"belum dikarantina", "set-role quarantined", "set-source 10.0.0.2:3306"} {
+				if !strings.Contains(msg, part) {
+					t.Fatalf("alert %q lacks %q", msg, part)
+				}
+			}
+			warning, err := e.r.ConfirmCutover(g.promotion().TopologyID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = e.r.DeleteServer(ctx, g.m.id)
+			if !errors.Is(err, ErrQuarantinePending) {
+				t.Fatalf("delete = %v", err)
+			}
+			for _, text := range []string{msg, warning, err.Error()} {
+				for _, bad := range []string{"melapor terbuka", "membuka", "memang dibuka", `tekan "Pasang`} {
+					if strings.Contains(text, bad) {
+						t.Fatalf("%q in %q", bad, text)
+					}
+				}
+				if !strings.Contains(text, "set-role quarantined") {
+					t.Fatalf("no working exit in %q", text)
+				}
+			}
+		})
+	}
+}
+
+// TestHeldOfflineNamesTheCommand (R2): with the agent offline no button is
+// shown, so the delete refusal names the command.
+func TestHeldOfflineNamesTheCommand(t *testing.T) {
+	g, clk := pendingAt(t)
+	g.reports(clk, g.m.id, releasedSnap(clk, time.Minute))
+	warning, err := g.e.r.ConfirmCutover(g.promotion().TopologyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = g.e.r.DeleteServer(context.Background(), g.m.id)
+	for _, text := range []string{warning, fmt.Sprint(err)} {
+		if strings.Contains(text, `tekan "Pasang`) || !strings.Contains(text, "set-role quarantined") {
+			t.Fatalf("offline: %q", text)
+		}
+	}
+}
+
+// TestPendingSendWaitsForTheConnectReport: at connect the send waits a short
+// while for the report the connect brings, and goes when none comes.
+func TestPendingSendWaitsForTheConnectReport(t *testing.T) {
+	for name, c := range map[string]struct {
+		report string
+		sent   int
+	}{"released while away": {"released", 0}, "no release": {"plain", 1}, "no report": {"", 1}} {
+		t.Run(name, func(t *testing.T) {
+			g, clk := pendingAt(t)
+			e := g.e
+			e.r.connectWait = time.Second
+			g.h.answer(g.m.id, nil)
+			before := g.sends()
+			g.m.attach()
+			start := time.Now()
+			e.r.OnOnline(g.m.id)
+			time.Sleep(200 * time.Millisecond)
+			if n := g.sends() - before; n != 0 {
+				t.Fatalf("sent %d times before any report", n)
+			}
+			if c.report != "" {
+				s := backSnap
+				if c.report == "released" {
+					s = releasedSnap(clk, time.Minute)
+				}
+				g.h.set(g.m.id, monitor.View{ReceivedAt: clk.Now(), ArrivedAt: clk.Now(), Snap: &s})
+			}
+			e.waitFor("decided", func() bool { return g.sends()-before == c.sent && (c.sent == 1 || e.alerts.lastReturned() != "") })
+			if c.report == "" && time.Since(start) < time.Second {
+				t.Fatal("sent before the wait ended")
+			}
+			if c.report == "plain" && time.Since(start) >= time.Second {
+				t.Fatal("waited out the bound although the report came")
+			}
+			if n := g.sends() - before; n != c.sent {
+				t.Fatalf("sent %d times, want %d", n, c.sent)
+			}
+		})
+	}
+}
+
+// TestOnlyTheButtonMayForgetTheRelease: a pending send the operator did not
+// ask for tells the agent to refuse over a release; the button does not.
+func TestOnlyTheButtonMayForgetTheRelease(t *testing.T) {
+	g, clk := pendingAt(t)
+	g.h.answer(g.m.id, &masterSnap)
+	g.m.attach()
+	g.e.r.connectWait = 50 * time.Millisecond
+	g.e.r.OnOnline(g.m.id)
+	g.e.waitFor("sent", func() bool { return !g.pending() })
+	var p proto.QuarantineParams
+	g.m.params("mysql.quarantine", &p)
+	if p.HoldReleaseSec <= 0 || p.HoldReleaseSec > 600 {
+		t.Fatalf("pending send: HoldReleaseSec %d", p.HoldReleaseSec)
+	}
+
+	g, clk = pendingAt(t)
+	g.reports(clk, g.m.id, releasedSnap(clk, time.Minute))
+	g.m.attach()
+	if _, err := g.e.r.RequarantineOldMaster(context.Background(), g.m.id); err != nil {
+		t.Fatal(err)
+	}
+	p = proto.QuarantineParams{}
+	g.m.params("mysql.quarantine", &p)
+	if p.HoldReleaseSec != 0 {
+		t.Fatalf("button: HoldReleaseSec %d", p.HoldReleaseSec)
 	}
 }

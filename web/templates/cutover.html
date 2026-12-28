@@ -3,7 +3,7 @@
 <h1 class="break-words">Pengalihan aplikasi ke {{.Master.Name}}</h1>{{end}}
 {{define "page-actions"}}<a href="/masters/{{.Master.ID}}" class="btn btn-sm">Kembali ke halaman master</a>{{end}}
 {{define "content"}}
-{{if .QuarantineHeld}}{{template "banner" (banner "warning" "Master lama belum dikarantina: agent-nya melaporkan root membukanya sesudah promote selesai, jadi panel tidak mengirim karantina ke sana. Pastikan aplikasi hanya menulis ke satu server.")}}{{else if .QuarantinePending}}{{template "banner" (banner "warning" "Master lama belum dikarantina karena agent-nya belum terjangkau atau menolak karantina. Pastikan aplikasi dialihkan, dan jangan hidupkan MySQL-nya selama agent-nya tidak tersambung.")}}{{end}}
+{{if .HeldNotOpen}}{{template "banner" (banner "warning" "Master lama belum dikarantina: agent-nya mencatat root mengubah perannya (unlock-master atau set-role) sesudah master baru bisa ditulisi, jadi panel tidak mengirim karantina ke sana. Pastikan aplikasi hanya menulis ke satu server; cara menguncinya ada di halaman server itu.")}}{{else if .QuarantineHeld}}{{template "banner" (banner "warning" "Master lama belum dikarantina: agent-nya melaporkan root membukanya sesudah master baru bisa ditulisi, jadi panel tidak mengirim karantina ke sana. Pastikan aplikasi hanya menulis ke satu server.")}}{{else if .QuarantinePending}}{{template "banner" (banner "warning" "Master lama belum dikarantina karena agent-nya belum terjangkau atau menolak karantina. Pastikan aplikasi dialihkan, dan jangan hidupkan MySQL-nya selama agent-nya tidak tersambung.")}}{{end}}
 
 <div class="mb-4 grid gap-4 lg:grid-cols-12">
   <section class="card bg-base-100 min-w-0 lg:col-span-7">
