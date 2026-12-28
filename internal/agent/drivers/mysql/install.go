@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -82,6 +83,34 @@ var rpmReleases = map[string]map[string]string{
 	"9.7": {"8": "mysql97-community-release-el8-1.noarch.rpm", "9": "mysql97-community-release-el9-1.noarch.rpm",
 		"10": "mysql97-community-release-el10-1.noarch.rpm"},
 }
+
+// aptReleases are the series MySQL's apt repository carries for amd64, per
+// ID and VERSION_CODENAME of /etc/os-release (read from its Packages files).
+// It has no arm64 packages.
+var aptReleases = map[string][]string{
+	"ubuntu focal":    {"8.0"},
+	"ubuntu jammy":    {"8.0", "8.4", "9.7"},
+	"ubuntu lunar":    {"8.0"},
+	"ubuntu noble":    {"8.0", "8.4", "9.7"},
+	"ubuntu oracular": {"8.0", "8.4"},
+	"ubuntu plucky":   {"8.4"},
+	"ubuntu questing": {"8.4", "9.7"},
+	"ubuntu resolute": {"8.4", "9.7"},
+	"debian bullseye": {"8.0", "8.4"},
+	"debian bookworm": {"8.0", "8.4", "9.7"},
+	"debian trixie":   {"8.4", "9.7"},
+}
+
+// textNoRepository is P748: series, what the repository does not serve,
+// series.
+const textNoRepository = "MySQL tidak dipasang: panel tidak bisa memasang MySQL %s dari repositori resmi MySQL di server ini (%s). " +
+	"Pasang MySQL %s secara manual, hubungkan di halaman server (Hubungkan MySQL), lalu klik Ulangi"
+
+// textAnotherSeries is P749: what the repository offers, series, the command
+// that drops the old repository choice, series.
+const textAnotherSeries = "MySQL tidak dipasang: mysql-community-server di repositori server ini %s, bukan seri %s yang diminta. " +
+	"Di server ini jalankan \"%s\", lalu klik Ulangi. Bila tetap begitu, pasang MySQL %s secara manual, " +
+	"hubungkan di halaman server (Hubungkan MySQL), lalu klik Ulangi"
 
 // aptEnv keeps apt, dpkg and debconf from asking questions, and their
 // output in English, so "Candidate:" is not translated.
@@ -295,6 +324,9 @@ func (s *installSteps) debian() (string, error) {
 		return sourceDistro, s.run(nil, aptEnv, "apt-get", "install", "-y", "mysql-server")
 	}
 
+	if where := s.aptUnserved(); where != "" {
+		return "", fmt.Errorf(textNoRepository, s.series, where, s.series)
+	}
 	pkgURL, err := packageURL(envAptConfig, defaultAptConfig, ".deb")
 	if err != nil {
 		return "", err
@@ -314,12 +346,81 @@ func (s *installSteps) debian() (string, error) {
 	// and it installs MySQL's key, which apt then checks the server
 	// packages against. mysql-community-server, not the virtual
 	// mysql-server, so apt cannot pick a newer series from the distribution.
-	for _, args := range [][]string{{"install", "-y", deb}, {"update"}, {"install", "-y", "mysql-community-server"}} {
+	for _, args := range [][]string{{"install", "-y", deb}, {"update"}} {
 		if err := s.run(nil, aptEnv, "apt-get", args...); err != nil {
 			return "", err
 		}
 	}
-	return sourceRepo, nil
+	// A mysql-apt-config that was already installed keeps its own choice of
+	// series: see what apt would install before it does.
+	offered, err := s.policyCandidate("mysql-community-server")
+	if err != nil {
+		return "", err
+	}
+	if !hasSeries(offered, s.series) {
+		return "", s.anotherSeries(offered, "sudo apt-get purge mysql-apt-config")
+	}
+	return sourceRepo, s.run(nil, aptEnv, "apt-get", "install", "-y", "mysql-community-server")
+}
+
+// aptUnserved is what about this server MySQL's apt repository does not
+// serve the series for; "" when it does.
+func (s *installSteps) aptUnserved() string {
+	if arch := s.sys.Arch(); arch != "amd64" {
+		return "arsitektur " + arch
+	}
+	b, err := s.sys.ReadFile("/etc/os-release")
+	if err != nil {
+		return "/etc/os-release tidak terbaca: " + err.Error()
+	}
+	id, codename := osReleaseValue(b, "ID"), osReleaseValue(b, "VERSION_CODENAME")
+	switch {
+	case codename == "":
+		return id + " tanpa VERSION_CODENAME"
+	case !slices.Contains(aptReleases[id+" "+codename], s.series):
+		return id + " " + codename
+	}
+	return ""
+}
+
+// anotherSeries refuses a repository that offers offered ("" for nothing)
+// instead of the series; exit is the command that drops its old choice.
+func (s *installSteps) anotherSeries(offered, exit string) error {
+	found := "tidak tersedia"
+	if offered != "" {
+		found = "berversi " + offered
+	}
+	return fmt.Errorf(textAnotherSeries, found, s.series, exit, s.series)
+}
+
+// dnfOffers checks the versions of mysql-community-server dnf lists, before
+// it installs one: a release package or repository set up earlier may offer
+// another series.
+func (s *installSteps) dnfOffers() error {
+	const exit = "sudo dnf remove 'mysql*-community-release'"
+	const name = "mysql-community-server."
+	var fields []string // a long listing line wraps
+	err := s.ins.Run(s.ctx, nil, nil, func(line string) {
+		s.j.Logf("info", "%s", line)
+		fields = append(fields, strings.Fields(line)...)
+	}, "dnf", "list", "--available", "mysql-community-server")
+	if err != nil {
+		return fmt.Errorf(textAnotherSeries, "tidak bisa dibaca ("+err.Error()+")", s.series, exit, s.series)
+	}
+	found := false
+	for i := 0; i+1 < len(fields); i++ {
+		if !strings.HasPrefix(fields[i], name) {
+			continue
+		}
+		if !hasSeries(fields[i+1], s.series) {
+			return s.anotherSeries(fields[i+1], exit)
+		}
+		found = true
+	}
+	if !found {
+		return s.anotherSeries("", exit)
+	}
+	return nil
 }
 
 // rhel installs mysql-community-server from MySQL's dnf repository.
@@ -354,12 +455,25 @@ func (s *installSteps) rhel() (string, error) {
 			return "", err
 		}
 	}
+	if err := s.dnfOffers(); err != nil {
+		return "", err
+	}
 	return sourceRepo, s.run(nil, nil, "dnf", "install", "-y", "mysql-community-server")
 }
 
 // aptCandidate is the version apt would install for mysql-server; "" when
-// there is none.
+// there is none or it cannot be read.
 func (s *installSteps) aptCandidate() string {
+	candidate, err := s.policyCandidate("mysql-server")
+	if err != nil {
+		s.j.Logf("warn", "apt-cache policy mysql-server: %v", err)
+	}
+	return candidate
+}
+
+// policyCandidate is the version apt would install for pkg; "" when there
+// is none.
+func (s *installSteps) policyCandidate(pkg string) (string, error) {
 	candidate := ""
 	collect := func(line string) {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Candidate:"); ok {
@@ -368,11 +482,10 @@ func (s *installSteps) aptCandidate() string {
 			}
 		}
 	}
-	if err := s.ins.Run(s.ctx, nil, aptEnv, collect, "apt-cache", "policy", "mysql-server"); err != nil {
-		s.j.Logf("warn", "apt-cache policy mysql-server: %v", err)
-		return ""
+	if err := s.ins.Run(s.ctx, nil, aptEnv, collect, "apt-cache", "policy", pkg); err != nil {
+		return "", err
 	}
-	return candidate
+	return candidate, nil
 }
 
 // hasSeries reports whether the Debian package version v (with or without
@@ -392,17 +505,23 @@ func elMajor(sys probe.System) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("baca /etc/os-release: %w", err)
 	}
-	version := ""
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "VERSION_ID="); ok {
-			version = strings.Trim(v, `"'`)
-		}
-	}
+	version := osReleaseValue(b, "VERSION_ID")
 	switch major, _, _ := strings.Cut(version, "."); major {
 	case "8", "9", "10":
 		return major, nil
 	}
 	return "", fmt.Errorf("OS tidak didukung untuk pemasangan otomatis (VERSION_ID %q); pasang MySQL secara manual", version)
+}
+
+// osReleaseValue is the unquoted value of key in an os-release file.
+func osReleaseValue(b []byte, key string) string {
+	value := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
+			value = strings.Trim(v, `"'`)
+		}
+	}
+	return value
 }
 
 // packageURL is the URL in the environment variable env, else def. An

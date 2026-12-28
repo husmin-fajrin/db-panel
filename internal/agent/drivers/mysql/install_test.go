@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	ubuntuRelease = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n"
+	ubuntuRelease = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\nVERSION_CODENAME=noble\n"
 	el9Release    = "NAME=\"Rocky Linux\"\nVERSION_ID=\"9.4\"\nID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n"
 	el8Release    = "NAME=\"AlmaLinux\"\nVERSION_ID=\"8.10\"\nID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\n"
 
@@ -74,6 +74,7 @@ type fakeSystem struct {
 	files   map[string]string
 	outputs map[string]string
 	mysqld  string // LookPath("mysqld") answer; "" = not installed
+	arch    string // "" = amd64
 }
 
 func (s *fakeSystem) ReadFile(p string) ([]byte, error) {
@@ -112,7 +113,12 @@ func (s *fakeSystem) OutputCleanEnv(ctx context.Context, _ []string, name string
 
 func (s *fakeSystem) Hostname() (string, error)             { return "fake", nil }
 func (s *fakeSystem) Statfs(string) (uint64, uint64, error) { return 1 << 40, 1 << 39, nil }
-func (s *fakeSystem) Arch() string                          { return "amd64" }
+func (s *fakeSystem) Arch() string {
+	if s.arch != "" {
+		return s.arch
+	}
+	return "amd64"
+}
 
 // fakeInstaller records the commands the job runs and downloads.
 type fakeInstaller struct {
@@ -122,6 +128,20 @@ type fakeInstaller struct {
 	downloadErr error
 	failOn      string            // a command whose first word is this fails
 	outputs     map[string]string // scripted output by command line (without env)
+	failLine    string            // the command line (without env) that fails
+	repoSeries  string            // the series of the repository set up so far
+}
+
+// The questions the job asks before it installs from MySQL's repository.
+// Unscripted, the fake repository offers the series it was set up for.
+const (
+	aptServerPolicy = "apt-cache policy mysql-community-server"
+	dnfServerList   = "dnf list --available mysql-community-server"
+)
+
+func dnfListing(version string) string {
+	return "Last metadata expiration check: 0:00:01 ago.\nAvailable Packages\nmysql-community-server.x86_64    " +
+		version + "    mysql-community\n"
 }
 
 func (f *fakeInstaller) Run(_ context.Context, stdin io.Reader, env []string, logLine func(string), name string, args ...string) error {
@@ -129,12 +149,32 @@ func (f *fakeInstaller) Run(_ context.Context, stdin io.Reader, env []string, lo
 	if stdin != nil {
 		b, _ := io.ReadAll(stdin)
 		line += fmt.Sprintf(" <<< %q", b)
+		if _, choice, ok := strings.Cut(string(b), "select-server select mysql-"); ok {
+			f.repoSeries, _, _ = strings.Cut(strings.TrimSpace(choice), "-")
+		}
+	}
+	if _, after, ok := strings.Cut(line, "/mysql"); ok && strings.HasPrefix(line, "dnf install ") {
+		digits, _, _ := strings.Cut(after, "-")
+		if len(digits) == 2 {
+			f.repoSeries = digits[:1] + "." + digits[1:]
+		}
 	}
 	f.log.add(line)
 	if name == f.failOn {
 		return fmt.Errorf("%s gagal: exit status 1", name)
 	}
-	if out, ok := f.outputs[strings.Join(append([]string{name}, args...), " ")]; ok {
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	if cmd == f.failLine {
+		return fmt.Errorf("%s gagal: exit status 1: Error: no match", name)
+	}
+	out, ok := f.outputs[cmd]
+	if !ok && cmd == aptServerPolicy {
+		out, ok = policyWith(f.repoSeries+".1-1ubuntu24.04"), true
+	}
+	if !ok && cmd == dnfServerList {
+		out, ok = dnfListing(f.repoSeries+".1-1.el9"), true
+	}
+	if ok {
 		for _, l := range strings.Split(out, "\n") {
 			logLine(l)
 		}
@@ -381,6 +421,7 @@ func TestInstallDebianAddsMySQLRepoOtherwise(t *testing.T) {
 		noninteract + "debconf-set-selections <<< " + fmt.Sprintf("%q", "mysql-apt-config mysql-apt-config/select-server select mysql-8.0\n"),
 		noninteract + "apt-get install -y " + deb,
 		noninteract + "apt-get update",
+		noninteract + aptServerPolicy,
 		noninteract + "apt-get install -y mysql-community-server",
 		"query: " + unitFilesCmd,
 		"systemctl enable --now mysql.service",
@@ -440,6 +481,7 @@ func TestInstallRHELSetsAuthSocket(t *testing.T) {
 	wantLines(t, r.log.get(), []string{
 		"download " + release,
 		"dnf install -y " + filepath.Join(r.inst.dir, path.Base(release)),
+		dnfServerList,
 		"dnf install -y mysql-community-server",
 		"query: " + unitFilesCmd,
 		"systemctl enable --now mysqld.service",
@@ -493,6 +535,7 @@ func TestInstallRHEL8DisablesMySQLModule(t *testing.T) {
 		"download " + release,
 		"dnf install -y " + filepath.Join(r.inst.dir, path.Base(release)),
 		"dnf module disable -y mysql",
+		dnfServerList,
 		"dnf install -y mysql-community-server",
 		"query: " + unitFilesCmd,
 		"systemctl enable --now mysqld.service",
@@ -807,6 +850,7 @@ func TestInstall97FromTheRepository(t *testing.T) {
 						noninteract + "debconf-set-selections <<< " + fmt.Sprintf("%q", "mysql-apt-config mysql-apt-config/select-server select mysql-9.7-lts\n"),
 						noninteract + "apt-get install -y " + filepath.Join(r.inst.dir, deb),
 						noninteract + "apt-get update",
+						noninteract + aptServerPolicy,
 						noninteract + "apt-get install -y mysql-community-server",
 						"query: " + unitFilesCmd,
 						"systemctl enable --now mysql.service",
@@ -819,7 +863,7 @@ func TestInstall97FromTheRepository(t *testing.T) {
 					if tc.module {
 						want = append(want, "dnf module disable -y mysql")
 					}
-					want = append(want, "dnf install -y mysql-community-server",
+					want = append(want, dnfServerList, "dnf install -y mysql-community-server",
 						"query: "+unitFilesCmd, "systemctl enable --now mysqld.service")
 				}
 				wantLines(t, r.log.get(), want)
@@ -845,6 +889,93 @@ func TestInstall97ChecksTheInstalledSeries(t *testing.T) {
 	}
 	if res := installResult(t, d); res.Source != "mysql-repo" || res.Version != version {
 		t.Fatalf("result = %+v, want mysql-repo %s", res, version)
+	}
+}
+
+// MySQL's apt repository has no arm64 and not every series for every
+// release: there the job refuses before it downloads or installs anything.
+func TestInstallRefusesWhatTheAptRepositoryLacks(t *testing.T) {
+	release := func(id, codename string) string {
+		return "ID=" + id + "\nID_LIKE=debian\nVERSION_CODENAME=" + codename + "\n"
+	}
+	for name, tc := range map[string]struct{ release, arch, series, where string }{
+		"arm64 9.7":     {ubuntuRelease, "arm64", "9.7", "arsitektur arm64"},
+		"arm64 8.4":     {ubuntuRelease, "arm64", "8.4", "arsitektur arm64"},
+		"focal 9.7":     {release("ubuntu", "focal"), "", "9.7", "ubuntu focal"},
+		"oracular 9.7":  {release("ubuntu", "oracular"), "", "9.7", "ubuntu oracular"},
+		"plucky 8.0":    {release("ubuntu", "plucky"), "", "8.0", "ubuntu plucky"},
+		"trixie 8.0":    {release("debian", "trixie"), "", "8.0", "debian trixie"},
+		"bullseye 9.7":  {release("debian", "bullseye"), "", "9.7", "debian bullseye"},
+		"derivative":    {release("linuxmint", "wilma"), "", "9.7", "linuxmint wilma"},
+		"no codename":   {"ID=ubuntu\nID_LIKE=debian\n", "", "9.7", "ubuntu tanpa VERSION_CODENAME"},
+		"unknown later": {release("ubuntu", "zzz"), "", "9.7", "ubuntu zzz"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t, tc.release)
+			r.sys.arch = tc.arch
+			r.inst.outputs[aptPolicy] = policyWith("(none)")
+			d := r.run(t, proto.InstallParams{Series: tc.series})
+			want := "MySQL tidak dipasang: panel tidak bisa memasang MySQL " + tc.series + " dari repositori resmi MySQL di server ini (" +
+				tc.where + "). Pasang MySQL " + tc.series + " secara manual, hubungkan di halaman server (Hubungkan MySQL), lalu klik Ulangi"
+			if d.OK || d.Error != want {
+				t.Fatalf("error = %q, want %q", d.Error, want)
+			}
+			wantLines(t, r.log.get(), []string{noninteract + "apt-get update", noninteract + aptPolicy})
+		})
+	}
+
+	// The distribution's own package stays, on any architecture.
+	r := newInstallRig(t, ubuntuRelease)
+	r.sys.arch = "arm64"
+	r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
+	r.inst.failOn = "systemctl"
+	r.run(t, proto.InstallParams{Series: "8.0"})
+	if got := r.log.get(); !slices.Contains(got, noninteract+"apt-get install -y mysql-server") {
+		t.Fatalf("commands = %q, want the distribution install", got)
+	}
+}
+
+// A repository already set up for another series (mysql-apt-config or a
+// release rpm installed earlier) keeps offering it: the job stops before
+// the server package is installed and says what it found.
+func TestInstallStopsBeforeAnotherSeries(t *testing.T) {
+	const aptExit, dnfExit = "sudo apt-get purge mysql-apt-config", "sudo dnf remove 'mysql*-community-release'"
+	for name, tc := range map[string]struct {
+		release, cmd, output, failLine, found, exit string
+	}{
+		"apt other series": {release: ubuntuRelease, cmd: aptServerPolicy, output: policyWith("8.4.13.1-1ubuntu24.04"),
+			found: "berversi 8.4.13.1-1ubuntu24.04", exit: aptExit},
+		"apt none": {release: ubuntuRelease, cmd: aptServerPolicy, output: policyWith("(none)"),
+			found: "tidak tersedia", exit: aptExit},
+		"apt unknown package": {release: ubuntuRelease, cmd: aptServerPolicy, output: "", found: "tidak tersedia", exit: aptExit},
+		"dnf other series": {release: el9Release, cmd: dnfServerList, output: dnfListing("8.4.13-1.el9"),
+			found: "berversi 8.4.13-1.el9", exit: dnfExit},
+		"dnf wrapped line": {release: el9Release, cmd: dnfServerList,
+			output: "Available Packages\nmysql-community-server.x86_64\n    26.10.0-1.el9    mysql-innovation-community\n",
+			found:  "berversi 26.10.0-1.el9", exit: dnfExit},
+		"dnf fails": {release: el9Release, failLine: dnfServerList,
+			found: "tidak bisa dibaca (dnf gagal: exit status 1: Error: no match)", exit: dnfExit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t, tc.release)
+			r.inst.outputs[aptPolicy] = policyWith("(none)")
+			if tc.cmd != "" {
+				r.inst.outputs[tc.cmd] = tc.output
+			}
+			r.inst.failLine = tc.failLine
+			d := r.run(t, proto.InstallParams{Series: "9.7"})
+			want := "MySQL tidak dipasang: mysql-community-server di repositori server ini " + tc.found +
+				", bukan seri 9.7 yang diminta. Di server ini jalankan \"" + tc.exit + "\", lalu klik Ulangi. " +
+				"Bila tetap begitu, pasang MySQL 9.7 secara manual, hubungkan di halaman server (Hubungkan MySQL), lalu klik Ulangi"
+			if d.OK || d.Error != want {
+				t.Fatalf("error = %q, want %q", d.Error, want)
+			}
+			for _, l := range r.log.get() {
+				if strings.Contains(l, "install -y mysql-community-server") || strings.Contains(l, "systemctl enable") {
+					t.Fatalf("commands = %q, want no server install", r.log.get())
+				}
+			}
+		})
 	}
 }
 

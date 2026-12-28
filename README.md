@@ -647,9 +647,24 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
   yang sama dengan master (8.0, 8.4, atau 9.7): di Ubuntu/Debian dari paket
   distribusi bila serinya cocok, selain itu dari repositori resmi MySQL
   (`repo.mysql.com`); di keluarga RHEL 8, 9, dan 10 dari repositori resmi
-  (seri 8.0 tidak tersedia untuk EL10). Seri lain pasang manual. Bila agent di
-  server tujuan belum diperbarui: "Agent di <server> belum diperbarui ke versi
-  panel dan belum bisa memasang MySQL 9.7. Perbarui agent di server itu
+  (seri 8.0 tidak tersedia untuk EL10). Seri lain pasang manual.
+  Jalur repositori resmi di Ubuntu/Debian hanya untuk amd64 (repositori itu
+  tidak punya paket arm64) dan rilis berikut: Ubuntu focal dan lunar (8.0),
+  jammy dan noble (8.0, 8.4, 9.7), oracular (8.0, 8.4), plucky (8.4),
+  questing dan resolute (8.4, 9.7); Debian bullseye (8.0, 8.4), bookworm
+  (8.0, 8.4, 9.7), trixie (8.4, 9.7). Di luar itu agent menolak sebelum
+  mengunduh apa pun: "MySQL tidak dipasang: panel tidak bisa memasang MySQL
+  <seri> dari repositori resmi MySQL di server ini (<sebab>). Pasang MySQL
+  <seri> secara manual, hubungkan di halaman server (Hubungkan MySQL), lalu
+  klik Ulangi". Sebelum memasang paket server, agent memeriksa versi yang akan
+  dipasang; bila repositori di server itu menawarkan yang lain: "MySQL tidak
+  dipasang: mysql-community-server di repositori server ini <temuan>, bukan
+  seri <seri> yang diminta. Di server ini jalankan "<perintah>", lalu klik
+  Ulangi. Bila tetap begitu, pasang MySQL <seri> secara manual, hubungkan di
+  halaman server (Hubungkan MySQL), lalu klik Ulangi". Agent yang belum
+  diperbarui ditolak tombolnya oleh baris "Versi agent"; bila versinya
+  berubah sesudah pemeriksaan itu: "Agent di <server> belum diperbarui ke
+  versi panel dan belum bisa memasang MySQL 9.7. Perbarui agent di server itu
   (Pasang ulang agent di halaman server), lalu klik Ulangi."
 - **Login pemeriksaan:** pada tahap **Sambungkan replikasi**, sesudah salinan
   cara apa pun, panel memastikan `dbpanel_cek` ada di replika dan sandinya bisa

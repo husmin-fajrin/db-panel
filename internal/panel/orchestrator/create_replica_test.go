@@ -413,6 +413,80 @@ func TestCreateReplicaInstallRefusedByAnOlderAgent(t *testing.T) {
 	}
 }
 
+// A job stored by an older panel names every 9.x "9", which an older agent
+// installs from the innovation channel. The panel sends the master's release
+// line instead. Ulangi is refused by the gate while the target's agent is of
+// another version; if the version changes after the gate, that agent refuses
+// "9.7" before it changes anything.
+func TestCreateReplicaRetryOfStoredSeries9(t *testing.T) {
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	st := masterStatus()
+	st.Version, st.Series = "9.7.4", "9.7"
+	m.reply("mysql.status", st)
+	r := e.replicaAgent("replica1", "clone")
+	e.r.d.Version = "1.4.0"
+	setVersion := func(id int64, v string) {
+		if err := e.st.UpdateProbe(id, proto.ProbeResult{}, v, time.Now()); err != nil {
+			t.Error(err)
+		}
+	}
+	setVersion(m.id, "1.4.0")
+	setVersion(r.id, "1.4.0")
+	r.reply("probe", proto.ProbeResult{Hostname: "replica1"})
+	r.fail("mysql.install", "server ini tidak bisa mengunduh paket MySQL")
+
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	if !strings.Contains(j.ParamsJSON, `"master_series":"9.7"`) {
+		t.Fatalf("params = %s", j.ParamsJSON)
+	}
+	// As the older panel stored it, with the target's agent not yet updated.
+	if err := e.st.SetJobParams(id, strings.Replace(j.ParamsJSON, `"master_series":"9.7"`, `"master_series":"9"`, 1)); err != nil {
+		t.Fatal(err)
+	}
+	var sent atomic.Value
+	var installs atomic.Int32
+	r.on("mysql.install", func(raw json.RawMessage) (any, error) {
+		var p proto.InstallParams
+		json.Unmarshal(raw, &p)
+		sent.Store(p.Series)
+		if p.Series != "9" {
+			return nil, &commands.ParamError{Msg: `seri MySQL harus 8.0, 8.4 atau 9, bukan "9.7"`}
+		}
+		installs.Add(1) // the older agent would start the innovation install
+		return proto.StartedJob{JobID: "old"}, nil
+	})
+
+	// The agent not updated: the gate refuses Ulangi, nothing is sent.
+	setVersion(r.id, "1.3.0")
+	err = e.r.Retry(id, JobAck{Confirmed: true})
+	if _, gated := errors.AsType[*GateError](err); !gated || !strings.Contains(err.Error(), "Versi agent") || sent.Load() != nil {
+		t.Fatalf("retry = %v (sent %v), want the agent version row", err, sent.Load())
+	}
+
+	// The version changes after the gate: the stored "9" still goes out as
+	// the release line, which the older agent refuses.
+	setVersion(r.id, "1.4.0")
+	r.on("probe", func(json.RawMessage) (any, error) {
+		setVersion(r.id, "1.3.0")
+		return proto.ProbeResult{Hostname: "replica1"}, nil
+	})
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = e.waitJob(id, store.JobFailed)
+	if sent.Load() != "9.7" || installs.Load() != 0 {
+		t.Fatalf("series sent = %v, installs started = %d; job: %s", sent.Load(), installs.Load(), j.Error)
+	}
+	if !strings.Contains(j.Error, "belum bisa memasang MySQL 9.7") {
+		t.Fatalf("error = %q, want the way out", j.Error)
+	}
+}
+
 func TestFailsWhenAgentDropsDuringSnapshot(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
