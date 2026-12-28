@@ -511,6 +511,11 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 		}
 		cancel()
 	}
+	// No quarantine is put again on a server going away: the mark stops the
+	// next one, the lock waits out one under way. Before startMu (the lock
+	// order).
+	defer r.markDeleting(serverID)()
+	r.lockTarget(serverID)()
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	if err := r.deletableLocked(serverID, unquarantined, hold); err != nil {
@@ -579,10 +584,11 @@ var (
 	// applications are not confirmed on the new master yet. Releasing its
 	// pin would drop its read-only guard at start (spec 5.4).
 	// ErrQuarantinePending: the quarantined old master never received its
-	// quarantine (its agent was unreachable). Releasing its pin, which a
+	// quarantine (its agent was unreachable or refused it). Releasing its pin, which a
 	// delete tries, would let it come back as a writable master;
 	// DeleteUnquarantined deletes a dead one anyway.
-	ErrQuarantinePending = errors.New("master lama ini belum dikarantina karena agent-nya belum terjangkau; " +
+	ErrQuarantinePending = errors.New("master lama ini belum dikarantina karena agent-nya belum terjangkau atau " +
+		"menolak karantina; " + // P804
 		"hapus hanya bila server itu sudah mati dan tidak akan dihidupkan lagi (Hapus tanpa karantina)")
 	// ErrNotQuarantinePending: DeleteUnquarantined of a server whose
 	// quarantine is not pending (not a quarantined old master, or one

@@ -153,6 +153,7 @@ type Orchestrator interface {
 	// are listed, read a chunk at a time and deleted directly. Connections
 	// feeds the cutover screen (spec 5.5).
 	StartLeftover(ctx context.Context, serverID int64) (string, error)
+	RequarantineOldMaster(ctx context.Context, serverID int64) (proto.QuarantineResult, error)
 	StartSalvage(ctx context.Context, serverID int64) (string, error)
 	Connections(ctx context.Context, serverID int64) (proto.ConnectionsResult, error)
 	SalvageList(ctx context.Context, serverID int64) ([]proto.SalvageFile, error)
@@ -352,6 +353,7 @@ var notices = map[string]string{
 	"dilepas-henti": "Replika dilepas dan replikasinya dihentikan. MySQL di server ini tetap terkunci hanya-baca. " +
 		"Kapan aman membukanya, dan caranya, ada di Panduan: \"Memakai bekas replika sebagai server mandiri\".",
 	"kunci-dibuka":       "Kunci hanya-baca master dibuka; aplikasi bisa menulis lagi.",
+	noticeRequarantined:  "Karantina sudah terpasang lagi.", // P796
 	"diperiksa":          "Server sudah diperiksa; status di bawah memakai laporan terbaru.",
 	"senyap":             "Pemberitahuan untuk server ini ditunda (Jangan ganggu).",
 	"senyap-batal":       "Jangan ganggu dibatalkan; pemberitahuan untuk server ini aktif lagi.",

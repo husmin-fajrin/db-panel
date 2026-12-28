@@ -1,0 +1,94 @@
+package web_test
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+const requarantineForm = `action="/servers/1/requarantine"`
+
+// returnedEnv is promotedEnv with db-master (1), the old master, reporting
+// snap live.
+func returnedEnv(t *testing.T, snap proto.HealthSnapshot) (*env, *fakeOrch) {
+	t.Helper()
+	mon := &fakeMonitor{}
+	e, f, _ := promotedEnv(t, func(d *web.Deps) { d.Monitor = mon })
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleQuarantined, ReceivedAt: time.Now(), Snap: &snap,
+		Status: monitor.Status{Code: monitor.StatusQuarantined, Severity: monitor.SevCrit}})
+	return e, f
+}
+
+// TestRequarantineButtonShown: the button is on the server page exactly
+// when the report shows the old master open and its pin lets the agent take
+// the quarantine.
+func TestRequarantineButtonShown(t *testing.T) {
+	for name, c := range map[string]struct {
+		snap          proto.HealthSnapshot
+		button, noted bool
+	}{
+		"locked":          {proto.HealthSnapshot{MySQLOK: true, RolePin: "quarantined", ReadOnly: true, SuperReadOnly: true}, false, false},
+		"pinned master":   {proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}, true, false},
+		"writable":        {proto.HealthSnapshot{MySQLOK: true, RolePin: "quarantined"}, true, false},
+		"released":        {proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RootRelease: "unknown"}, true, true},
+		"pin unassigned":  {proto.HealthSnapshot{MySQLOK: true, RolePin: "unassigned"}, false, false},
+		"pin replica":     {proto.HealthSnapshot{MySQLOK: true, RolePin: "replica"}, false, false},
+		"pins unreadable": {proto.HealthSnapshot{MySQLOK: true, PinError: "role: rusak"}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := returnedEnv(t, c.snap)
+			rec := e.do("GET", "/servers/1", nil, e.cookie())
+			wantCode(t, rec, http.StatusOK)
+			box := oldMasterBoxOf(t, rec.Body.String())
+			if got := strings.Contains(box, requarantineForm); got != c.button {
+				t.Fatalf("button = %v, want %v:\n%s", got, c.button, box)
+			}
+			if got := strings.Contains(box, "dibuka dengan sengaja oleh root. Memasang karantina lagi"); got != c.noted {
+				t.Fatalf("root note = %v, want %v", got, c.noted)
+			}
+		})
+	}
+}
+
+// TestRequarantinePost: the button needs its confirmation token and says
+// what the agent answered.
+func TestRequarantinePost(t *testing.T) {
+	e, f := returnedEnv(t, proto.HealthSnapshot{MySQLOK: true, RolePin: "master"})
+	c := e.cookie()
+	rec := e.do("POST", "/servers/1/requarantine", url.Values{}, c)
+	if rec.Code == http.StatusSeeOther || len(f.requarantined) != 0 {
+		t.Fatalf("without a token: %d, %v", rec.Code, f.requarantined)
+	}
+	for _, tc := range []struct {
+		res  proto.QuarantineResult
+		err  error
+		code int
+		want string
+	}{
+		{proto.QuarantineResult{Applied: true, StartLocked: true}, nil, http.StatusOK, "Karantina sudah terpasang lagi."},
+		{proto.QuarantineResult{Applied: true}, nil, http.StatusOK, "kunci start belum terjamin"},
+		{proto.QuarantineResult{StartLocked: true}, nil, http.StatusOK, "MySQL-nya tidak menjawab"},
+		{proto.QuarantineResult{}, orchestrator.ErrRequarantineBusy, http.StatusBadRequest, "masih ada pekerjaan"},
+	} {
+		f.requarantine = func(context.Context, int64) (proto.QuarantineResult, error) { return tc.res, tc.err }
+		form := url.Values{"confirm_token": {confirmToken(t, e, web.ActRequarantine, "server", 1)}}
+		rec := e.do("POST", "/servers/1/requarantine", form, c)
+		if rec.Code == http.StatusSeeOther {
+			rec = e.do("GET", rec.Header().Get("Location"), nil, c)
+		}
+		wantCode(t, rec, tc.code)
+		wantBody(t, rec, tc.want)
+	}
+	if len(f.requarantined) != 4 {
+		t.Fatalf("calls = %v", f.requarantined)
+	}
+}

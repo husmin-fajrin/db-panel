@@ -52,6 +52,9 @@ type serverState struct {
 	// quarantinePending: an old master (role store.RoleQuarantined) whose
 	// quarantine was not delivered yet, by its latest promotion's record.
 	quarantinePending bool
+	// quarantinedAt: when the quarantine on record was last sent; a report
+	// taken before it says nothing about the quarantine. Zero: unknown.
+	quarantinedAt time.Time
 	// awaitFresh is when the store last changed how this replica is
 	// judged (its state became ready or attention, or paused flipped):
 	// until a report taken at or after it arrives, or freshBound passes,
@@ -462,6 +465,7 @@ func (m *Monitor) resolveQuarantined(id int64, s *serverState) error {
 	switch {
 	case err == nil:
 		s.quarantinePending = oldMasterState(p) == quarantineStatePending
+		s.quarantinedAt = oldMasterTriedAt(p)
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
@@ -540,7 +544,7 @@ func (m *Monitor) derive(id int64, s *serverState, now time.Time, fromReport boo
 		}
 		return
 	case store.RoleQuarantined:
-		m.apply(id, s, DeriveQuarantined(s.quarantinePending), now)
+		m.apply(id, s, m.quarantinedStatus(id, s, now, fromReport), now)
 		return
 	}
 	online := s.online || fromReport

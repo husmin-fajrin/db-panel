@@ -428,12 +428,13 @@ func offlineNote(in ReplicaInput, th Thresholds) string {
 // DeriveQuarantined is the status of an old master after a promotion
 // (servers.role quarantined): it comes from the store, not from the
 // agent's reports. pending: the quarantine was not delivered yet (its
-// agent was unreachable), which needs care before MySQL there starts.
+// agent was unreachable or refused it), which needs care before MySQL there starts.
 func DeriveQuarantined(pending bool) Status {
 	if pending {
 		return Status{Code: StatusQuarantined, Severity: SevWarn,
-			Detail: "Master lama setelah promote, tetapi belum dikarantina karena agent-nya belum terjangkau; " +
-				"jangan hidupkan MySQL-nya sebelum agent tersambung"}
+			// P808.
+			Detail: "Master lama setelah promote, tetapi belum dikarantina karena agent-nya belum terjangkau atau menolak " +
+				"karantina; pastikan tidak ada aplikasi yang menulis ke sini"}
 	}
 	return Status{Code: StatusQuarantined, Severity: SevNeutral,
 		Detail: "Master lama setelah promote; dikarantina (hanya-baca) agar aplikasi tidak menulis ke sini"}

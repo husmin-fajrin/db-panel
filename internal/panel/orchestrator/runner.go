@@ -285,8 +285,13 @@ type Runner struct {
 	// guarded by retryMu. retryScan is how often the round looks
 	// (quarantineRetryScan); tests shorten it. Resume starts the round
 	// once (retryOnce).
-	retryMu   sync.Mutex
-	retries   map[int64]*quarantineDue
+	retryMu sync.Mutex
+	retries map[int64]*quarantineDue
+	// again: the schedule of the quarantines the panel puts again by itself
+	// (quarantine_again.go); guarded by retryMu, like deleting, the
+	// servers being deleted.
+	again     map[int64]*againState
+	deleting  map[int64]bool
 	retryScan time.Duration
 	retryOnce sync.Once
 	// writableNoted: the promotions whose job log got P160 (an old master
@@ -350,6 +355,7 @@ func New(d Deps) *Runner {
 		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse, viewReuse: sentBoxReuse,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
+		again: make(map[int64]*againState), deleting: make(map[int64]bool),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
 	}
 	// The Monitor words master_locked by whether the panel holds a
@@ -881,6 +887,11 @@ func (r *Runner) execute(lj *liveJob, act action) {
 		r.log.Error("job cannot run", "job", j.ID, "kind", j.Kind, "err", err)
 		r.failUnrunnable(j, steps, err)
 		return
+	}
+	// A rebuild of an old master makes it a replica: a quarantine decided
+	// before this job existed is over once its lock is had.
+	if j.Kind == KindCreateReplica && jr.st.RebuildOldMaster {
+		r.lockTarget(j.ServerID)()
 	}
 	jr.run(j.CurrentStep, act.kind == actApprove)
 }

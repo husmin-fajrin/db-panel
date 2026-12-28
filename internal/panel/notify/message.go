@@ -49,6 +49,7 @@ var critKinds = map[string]bool{
 	monitor.KindMasterStartBypassed:  true,
 	monitor.KindMasterStartBlocked:   true,
 	monitor.KindMasterLockKept:       true,
+	monitor.KindMasterReturned:       true,
 }
 
 // infoKinds only inform: nothing is wrong (spec 5.14, "Info").
@@ -86,6 +87,8 @@ var kindNames = map[string]string{
 	monitor.KindMasterStartBypassed:  "kunci start master lama tidak dipakai MySQL",
 	monitor.KindMasterStartBlocked:   "MySQL master lama gagal menyala karena kunci start",
 	monitor.KindMasterLockKept:       "kunci promote master dipertahankan",
+	// P790.
+	monitor.KindMasterReturned: "master lama terbuka kembali",
 
 	monitor.KindBackupStale: "cadangan master usang",
 

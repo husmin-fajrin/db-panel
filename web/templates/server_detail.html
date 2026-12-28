@@ -420,6 +420,13 @@
 {{/* Kotak "Master lama" server yang dikarantina setelah promote (spec
      5.4; design spec 5.6: kartu bertepi warning). Data: serverDetailPage
      dengan OldMaster terisi. */}}
+{{define "old-master-requarantine"}}{{$s := .Server}}{{with .OldMaster}}{{if .Requarantine}}
+<div class="flex flex-col items-start gap-2">
+  {{if .RootReleased}}<p class="text-sm">Agent mencatat server ini dibuka dengan sengaja oleh root. Memasang karantina lagi akan menguncinya.</p>{{end}}
+  <form method="post" action="/servers/{{$s.ID}}/requarantine"><button type="submit" class="btn btn-sm btn-warning" data-confirm-action="requarantine" data-confirm-danger="1" data-confirm-kind="server" data-confirm-id="{{$s.ID}}" data-confirm-name="{{$s.Name}}" data-confirm-text="Pasang karantina lagi di {{$s.Name}}: MySQL-nya dibuat baca-saja dan dipasang kunci start, sehingga aplikasi tidak bisa lagi menulis ke server ini. Tekan hanya bila aplikasi memang memakai master baru. Tulisan yang sempat masuk tidak ikut pindah.">Pasang karantina lagi</button></form>
+</div>
+{{end}}{{end}}{{end}}
+
 {{define "old-master-box"}}{{$p := .}}{{$s := .Server}}{{with .OldMaster}}
 <section class="card bg-base-100 border-warning mb-4" data-old-master>
   <div class="card-body gap-4 p-6">
@@ -433,8 +440,10 @@
     </div>
     {{if .RebuildJobID}}
     {{/* A rebuild runs or waits for an approval: only T22 and its job
-         (spec 5.1); the job page offers what can be done now. */}}
+         (spec 5.1); the job page offers what can be done now. An old
+         master reporting itself open also has its button. */}}
     <div role="status" class="banner banner-info mb-0">{{template "banner-icon" "info"}}<p class="flex-1">{{rebuildRunningText}}</p><a class="btn btn-sm" href="/jobs/{{.RebuildJobID}}">Lihat pekerjaan</a></div>
+    {{template "old-master-requarantine" $p}}
     {{else if not .HasTopology}}
     {{/* No topology names it any more (a second promotion): T6 and Hapus
          only (spec 5.1); the orchestrator refuses everything else. A
@@ -442,12 +451,14 @@
          locked yet (ruling D58). */}}
     {{if .QuarantinePending}}<div data-status-for="{{$s.ID}}">{{template "status-full" .Status}}</div>{{end}}
     {{template "old-master-attempt" .}}
+    {{template "old-master-requarantine" $p}}
     {{with .Superseded}}<div role="status" class="banner banner-warning mb-0">{{template "banner-icon" "warning"}}<p class="flex-1">{{.}}</p></div>{{end}}
     {{if not $p.Local}}<div class="flex flex-wrap gap-2">{{template "server-delete-button" $p}}</div>
     {{with $p.DeleteBlocked}}<p class="help">{{.}}</p>{{end}}{{end}}
     {{else}}
     <div data-status-for="{{$s.ID}}">{{template "status-full" .Status}}</div>
     {{template "old-master-attempt" .}}
+    {{template "old-master-requarantine" $p}}
     {{with .AgentRoleText}}<div role="status" class="banner banner-warning mb-0">{{template "banner-icon" "warning"}}<p class="flex-1">{{.}}</p></div>{{end}}
     {{if .CutoverPending}}
     <div role="status" class="banner banner-warning mb-0">{{template "banner-icon" "warning"}}

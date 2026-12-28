@@ -1597,7 +1597,11 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 	cred, err := r.peerCred(ctx, oldID, newID, host, port, user, password)
 	if err == nil {
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
-		err = r.promoteCmdErr(oldID, r.d.Hub.Call(cctx, oldID, "mysql.quarantine", proto.QuarantineParams{NewMaster: cred}, &res))
+		params := proto.QuarantineParams{NewMaster: cred}
+		if prom, perr := r.d.Store.GetPromotion(promID); perr == nil {
+			params.PromotionID = promotionID(prom)
+		}
+		err = r.promoteCmdErr(oldID, r.d.Hub.Call(cctx, oldID, "mysql.quarantine", params, &res))
 		cancel()
 		if err == nil && !res.Applied {
 			r.log.Info("quarantine pinned; read-only follows when MySQL answers", "server_id", oldID)
@@ -1613,7 +1617,7 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		r.markQuarantine(promID, oldID, true, truncate(r.agentErrText(err), maxLogLine), &tried, refused)
 		return res, err
 	}
-	r.markQuarantine(promID, oldID, false, "", &tried, false)
+	r.markQuarantine(promID, oldID, false, "", &tried, false, res.Recorded)
 	r.log.Info("old master quarantined", "server_id", oldID, "new_master", newID)
 	return res, nil
 }
@@ -2259,8 +2263,10 @@ func (r *Runner) ConfirmCutover(topologyID int64) (warning string, err error) {
 			r.updatePromotion(prom.ID, func(p *store.Promotion) { p.CutoverConfirmedAt = &now })
 		}
 		if QuarantinePending(prom) {
-			warning = fmt.Sprintf("Master lama %s belum dikarantina karena agent-nya belum terjangkau. Jangan hidupkan "+
-				"server itu sebelum agent-nya tersambung dan karantina terkirim; aplikasi yang belum dialihkan bisa menulis ke sana.",
+			// P805.
+			warning = fmt.Sprintf("Master lama %s belum dikarantina karena agent-nya belum terjangkau atau menolak karantina. "+
+				"Selama belum dikarantina, aplikasi yang belum dialihkan bisa menulis ke sana: pastikan tidak ada aplikasi "+
+				"yang menulis ke server itu, dan jangan hidupkan MySQL-nya selama agent-nya tidak tersambung.",
 				r.nameOf(prom.OldMasterServerID))
 		}
 	case !errors.Is(err, store.ErrNotFound):
@@ -2285,6 +2291,9 @@ type PromotionServer struct {
 	// whose words Detail then holds after their label (QuarantineRefusal).
 	TriedAt *time.Time `json:"tried_at,omitempty"` // last send
 	Refused bool       `json:"refused,omitempty"`  // the agent answered that send with a refusal (Detail holds its text)
+	// Recorded: the agent said it recorded this promotion; only then does
+	// its not knowing it any more prove anything (quarantine_again.go).
+	Recorded bool `json:"recorded,omitempty"`
 }
 
 // PromotionServer roles and the old master's states.
@@ -2384,16 +2393,23 @@ func (r *Runner) editPromotionServer(promID, serverID int64, change func(old Pro
 // tried is when the send it records went out; nil (no send: the agent was
 // offline) keeps the last send's time and clears Refused, which then no
 // longer describes Detail. refused: detail is the agent's refusal.
-func (r *Runner) markQuarantine(promID, oldID int64, pending bool, detail string, tried *time.Time, refused bool) {
+// recorded: the agent said it has the quarantine on record
+// (PromotionServer.Recorded, which only rises), written with the state so
+// that no reader sees one without the other.
+func (r *Runner) markQuarantine(promID, oldID int64, pending bool, detail string, tried *time.Time, refused bool,
+	recorded ...bool) {
 	state := QuarantineStateDone
 	if pending {
 		state = QuarantineStatePending
 	}
 	r.editPromotionServer(promID, oldID, func(old PromotionServer) PromotionServer {
 		s := PromotionServer{ServerID: oldID, Role: PromotionOldMaster, State: state, Detail: redact.Quotes(detail),
-			TriedAt: tried, Refused: refused}
-		if tried == nil && old.Role == PromotionOldMaster {
-			s.TriedAt = old.TriedAt
+			TriedAt: tried, Refused: refused, Recorded: slices.Contains(recorded, true)}
+		if old.Role == PromotionOldMaster {
+			s.Recorded = s.Recorded || old.Recorded
+			if tried == nil {
+				s.TriedAt = old.TriedAt
+			}
 		}
 		return s
 	})

@@ -369,11 +369,28 @@ type fakeAlerts struct {
 	changed []int64
 	// upgrade holds the servers of AgentNeedsUpgrade calls.
 	upgrade []int64
+	// returned holds the messages of OldMasterReturned calls, in order.
+	returned []string
 	// forgotten holds the servers of Forget calls.
 	forgotten []int64
 	// onEnded, when set, runs after a JobEnded call is recorded, outside
 	// the lock.
 	onEnded func(serverID int64, jobID string)
+}
+
+func (a *fakeAlerts) OldMasterReturned(_ int64, msg string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.returned = append(a.returned, msg)
+}
+
+func (a *fakeAlerts) lastReturned() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.returned) == 0 {
+		return ""
+	}
+	return a.returned[len(a.returned)-1]
 }
 
 func (a *fakeAlerts) Forget(serverID int64) {

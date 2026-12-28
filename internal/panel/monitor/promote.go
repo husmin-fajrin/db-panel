@@ -325,8 +325,10 @@ func (m *Monitor) partialMessage(topo store.Topology, p store.Promotion) string 
 		return head + fmt.Sprintf("%s belum menjadi master dan master %s masih dikunci, jadi aplikasi tidak bisa menulis. ",
 			m.serverName(p.NewMasterServerID), m.serverName(p.OldMasterServerID)) + retryAdvice
 	case oldMasterState(p) == quarantineStatePending:
-		return head + fmt.Sprintf("master lama %s belum dikarantina karena agent-nya belum terjangkau; jangan hidupkan "+
-			"MySQL-nya sebelum agent tersambung. ", m.serverName(p.OldMasterServerID)) + retryAdvice
+		// P807.
+		return head + fmt.Sprintf("master lama %s belum dikarantina karena agent-nya belum terjangkau atau menolak "+
+			"karantina; pastikan tidak ada aplikasi yang menulis ke sana, dan jangan hidupkan MySQL-nya selama agent-nya "+
+			"tidak tersambung. ", m.serverName(p.OldMasterServerID)) + retryAdvice
 	}
 	var repoint, rebuild int
 	for _, s := range promotionServers(p) {
@@ -908,7 +910,8 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 	}
 	var ups []alertUpdate
 	for _, a := range open {
-		if a.Kind != KindMasterStartLate && a.Kind != KindMasterStartBypassed && a.Kind != KindMasterStartBlocked {
+		if a.Kind != KindMasterStartLate && a.Kind != KindMasterStartBypassed && a.Kind != KindMasterStartBlocked &&
+			a.Kind != KindMasterReturned {
 			continue
 		}
 		s, ok := m.servers[a.ServerID]
@@ -919,6 +922,8 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 		switch {
 		case s.role != store.RoleQuarantined:
 			reason = notQuarantinedReason
+		case a.Kind == KindMasterReturned:
+			reason = m.returnedEnds(a, s, now)
 		case a.Kind == KindMasterStartLate:
 			reason = lateCloseReason(lateFacts{leftoverChecked: m.leftoverCheckedAfter(a), named: s.topoID != 0,
 				topologyGone: s.topoID == 0 && m.topologyGone(a.ServerID),

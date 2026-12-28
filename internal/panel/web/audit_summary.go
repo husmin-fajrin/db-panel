@@ -140,6 +140,7 @@ var confirmActionLabels = map[string]string{
 	ActUnlockMaster:       "Buka kunci master",
 	ActPrepareMasterAgain: "Siapkan ulang sebagai master",
 	ActRebuildOldMaster:   "Bangun ulang master lama",
+	ActRequarantine:       "Pasang karantina lagi",
 	ActCertUpload:         "Pasang sertifikat keamanan panel sendiri",
 	ActCertRevert:         "Kembali ke sertifikat panel",
 	ActCertNames:          "Ubah nama sertifikat panel",

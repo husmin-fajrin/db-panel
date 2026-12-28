@@ -63,6 +63,8 @@ const (
 	// ActJobCancelPromote is "Batalkan promote" of a sent promote's box
 	// (heavy: the password every time).
 	ActJobCancelPromote = "job_cancel_promote"
+	// ActRequarantine is "Pasang karantina lagi" on an old master (heavy).
+	ActRequarantine = "requarantine"
 )
 
 // Light actions (spec 5.1, "Jendela kata sandi"): inside the session's
@@ -106,7 +108,7 @@ var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobCo
 var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActCreateReplica, ActAddDatabases, ActUnlockMaster,
 	ActPrepareMasterAgain, ActMySQLTLS, ActPromote, ActCertUpload, ActCertRevert, ActCertNames,
 	ActRebuildOldMaster, ActSalvageDownload, ActSalvageDelete, ActRepairToken, ActMasterSource, ActPrepareMaster,
-	ActConnectMySQL, ActStopReplica, ActTelegram}
+	ActConnectMySQL, ActStopReplica, ActTelegram, ActRequarantine}
 
 // fileActions are the confirmActions issued only for one salvage file,
 // as "<action>:<name>" (spec 5.4: the token is issued for that file).

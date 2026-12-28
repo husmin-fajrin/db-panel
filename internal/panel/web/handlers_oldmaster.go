@@ -377,6 +377,10 @@ type oldMasterBox struct {
 	// agent's words labelled as its own (quarantineAttemptText); "" else.
 	QuarantineAttempt string
 	Status            statusView
+	// Requarantine offers "Pasang karantina lagi": the quarantine was
+	// delivered and the agent's live report shows the server open under a
+	// pin the agent takes it on. RootReleased: it also says root opened it.
+	Requarantine, RootReleased bool
 	// Leftover is the latest check (nil: never run); LeftoverSummary its
 	// sentence.
 	Leftover *orchestrator.LeftoverCheck
@@ -503,6 +507,12 @@ func (a *app) copyStatusAdvice(srv store.Server, sv *statusView) error {
 		return err
 	}
 	e := *sv.Explain
+	// An old master whose report is not the quarantine's has its own advice.
+	if v, ok := a.Monitor.View(srv.ID); ok {
+		if _, own := monitor.ExplainQuarantine(v.Status); own {
+			return nil
+		}
+	}
 	e.Advice = orchestrator.CopyStartedText
 	sv.Explain = &e
 	return nil
@@ -612,6 +622,10 @@ func (a *app) oldMasterViews(ctx context.Context, srv store.Server, p *serverDet
 	}
 	if v, ok := a.Monitor.View(srv.ID); ok && v.Snap != nil {
 		box.AgentRole = agentRoleName(v.Snap.RolePin)
+		broken, _ := monitor.QuarantineReading(v.Snap)
+		box.Requarantine = broken && p.Online && !box.QuarantinePending && v.Snap.PinError == "" &&
+			v.Snap.RolePin != store.RoleReplica && v.Snap.RolePin != store.RoleUnassigned
+		box.RootReleased = box.Requarantine && v.Snap.RootRelease != ""
 	}
 	if box.NewMaster, err = a.Store.GetServer(prom.NewMasterServerID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -745,6 +759,49 @@ func (a *app) oldMasterFromPath(w http.ResponseWriter, r *http.Request) (store.S
 		return srv, false
 	}
 	return srv, true
+}
+
+// Results of "Pasang karantina lagi" that are not the plain success, as the
+// agent answered.
+const (
+	noticeRequarantined = "karantina-terpasang"
+	// msgRequarantineNoStartLock is P797.
+	msgRequarantineNoStartLock = "Karantina sudah terpasang lagi, tetapi kunci start belum terjamin; lihat peringatan di " +
+		"halaman server ini."
+	// msgRequarantineMySQLDown is P798, msgRequarantineNoLockDown added
+	// when the start lock is not sure either (P803).
+	msgRequarantineMySQLDown  = "Karantina sudah dicatat di server itu; MySQL-nya tidak menjawab, jadi baca-saja berlaku setelah MySQL hidup."
+	msgRequarantineNoLockDown = "Kunci start belum terjamin: jangan biarkan aplikasi menulis ke server itu saat MySQL hidup."
+)
+
+// requarantine is "Pasang karantina lagi" on an old master.
+func (a *app) requarantine(w http.ResponseWriter, r *http.Request) {
+	srv, ok := a.oldMasterFromPath(w, r)
+	if !ok || !a.requireConfirm(w, r, ActRequarantine, auditServer, srv.ID) {
+		return
+	}
+	res, err := a.Orchestrator.RequarantineOldMaster(r.Context(), srv.ID)
+	a.audit(r, "old_master_requarantine", auditServer, srv.ID, nil, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("quarantine not put again", "server", srv.ID, "err", logErr(err))
+		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: a.shownError(err)})
+		return
+	}
+	a.Logger.Info("quarantine put again", "server", srv.ID, "by", auth.UsernameFrom(r.Context()))
+	msg := ""
+	switch {
+	case !res.Applied && !res.StartLocked:
+		msg = msgRequarantineMySQLDown + " " + msgRequarantineNoLockDown
+	case !res.Applied:
+		msg = msgRequarantineMySQLDown
+	case !res.StartLocked:
+		msg = msgRequarantineNoStartLock
+	}
+	if msg != "" {
+		a.renderServer(w, r, srv, serverView{Status: http.StatusOK, Flash: msg})
+		return
+	}
+	http.Redirect(w, r, "/servers/"+strconv.FormatInt(srv.ID, 10)+"?pesan="+noticeRequarantined, http.StatusSeeOther)
 }
 
 // startLeftover is "Periksa data tertinggal" (no token: it only reads).

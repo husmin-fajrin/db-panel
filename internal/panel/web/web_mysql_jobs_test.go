@@ -45,6 +45,8 @@ type fakeOrch struct {
 	detached                orchestrator.DetachResult
 	unproven                map[int64]bool
 	st                      *store.Store
+	requarantine            func(context.Context, int64) (proto.QuarantineResult, error)
+	requarantined           []int64
 
 	mu    sync.Mutex
 	calls []string
@@ -496,6 +498,14 @@ func (f *fakeOrch) StartLeftover(_ context.Context, id int64) (string, error) {
 		return "", f.err
 	}
 	return f.nextID, nil
+}
+
+func (f *fakeOrch) RequarantineOldMaster(ctx context.Context, id int64) (proto.QuarantineResult, error) {
+	f.requarantined = append(f.requarantined, id)
+	if f.requarantine != nil {
+		return f.requarantine(ctx, id)
+	}
+	return proto.QuarantineResult{Applied: true, StartLocked: true}, nil
 }
 
 func (f *fakeOrch) StartSalvage(_ context.Context, id int64) (string, error) {

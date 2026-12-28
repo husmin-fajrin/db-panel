@@ -112,10 +112,13 @@ var statusExplanations = map[string]Explanation{
 // expQuarantinePending reads an old master whose quarantine is not
 // delivered yet: nothing protects it, unlike a quarantined one.
 var expQuarantinePending = Explanation{
+	// P809.
 	Text: "Server ini master lama dari sebuah promote, tetapi panel belum bisa mengarantinanya karena agent-nya belum " +
-		"terjangkau. MySQL-nya belum dikunci: bila hidup, aplikasi yang belum dialihkan bisa menulis ke sana.",
-	Advice: "Jangan hidupkan MySQL server ini sebelum agent-nya tersambung; panel mengirim karantina begitu agent " +
-		"tersambung",
+		"terjangkau atau menolak karantina. MySQL-nya belum dikunci: bila hidup, aplikasi yang belum dialihkan bisa " +
+		"menulis ke sana.",
+	Advice: "Jangan hidupkan MySQL server ini selama agent-nya tidak tersambung, dan pastikan tidak ada aplikasi yang " +
+		"menulis ke server ini. Panel mengirim karantina begitu agent tersambung dan mencobanya lagi berkala; bila agent menolak, " +
+		"ikuti Pesan dari agent di kotak Master lama",
 }
 
 // ExplainStatus reads a status code that needs explaining by itself (the

@@ -97,6 +97,11 @@ func (r *Runner) pendingQuarantine(serverID int64) (send func(ctx context.Contex
 			"topology_id", topo.ID)
 		return nil, false
 	}
+	// An agent that reports this very promotion took it already: the answer
+	// was lost. It is not sent again, also after root released it.
+	if r.learnDelivery(serverID, prom) {
+		return nil, false
+	}
 	password, err := r.replPassword(topo)
 	if err != nil {
 		r.log.Warn("pending quarantine not sent", "server_id", serverID, "err", err)
@@ -272,7 +277,13 @@ func (r *Runner) quarantineRetryPass() {
 			owed[srv.ID] = true
 			continue
 		}
-		if err != nil || !QuarantinePending(prom) {
+		if err != nil {
+			continue
+		}
+		if !QuarantinePending(prom) {
+			if rec, ok := OldMasterRecord(prom); ok && rec.State == QuarantineStateDone && r.d.Hub.IsOnline(srv.ID) {
+				r.lookAtQuarantined(srv.ID, prom)
+			}
 			continue
 		}
 		owed[srv.ID] = true

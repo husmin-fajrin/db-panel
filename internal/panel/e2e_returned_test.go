@@ -1,0 +1,180 @@
+package panel
+
+import (
+	"errors"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+)
+
+// snapshotRestore takes a crash-consistent copy of n as a VM snapshot
+// would (the agent and mysqld stopped dead; MySQL's data directory, its
+// option file and start-lock file, the agent's files) and returns the call
+// that puts it back.
+func snapshotRestore(t *testing.T, n *e2eNode) (restore func()) {
+	t.Helper()
+	lock, err := mysql.StartLockPath(n.inst.Layout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := []struct{ name, path string }{{"data", n.inst.DataDir}, {"agent", n.agent.dir}}
+	files := []string{n.inst.ConfigFile, lock}
+	stop := func() {
+		n.agent.stop(t)
+		killMySQL(t, n.inst)
+	}
+	start := func() {
+		restartMySQL(t, n.inst)
+		n.agent.start(t)
+	}
+	saved := t.TempDir()
+	stop()
+	for _, d := range dirs {
+		copyTree(t, d.path, filepath.Join(saved, d.name))
+	}
+	content := map[string][]byte{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		content[f] = b
+	}
+	start()
+	return func() {
+		t.Helper()
+		stop()
+		for _, d := range dirs {
+			if err := os.RemoveAll(d.path); err != nil {
+				t.Fatal(err)
+			}
+			copyTree(t, filepath.Join(saved, d.name), d.path)
+		}
+		for _, f := range files {
+			b, had := content[f]
+			if !had {
+				if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if err := os.WriteFile(f, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		restartMySQL(t, n.inst)
+		if v := globalVar(t, n.db, "super_read_only"); v != "OFF" {
+			t.Fatalf("super_read_only of the restored %s = %s; the restore did not take", n.name, v)
+		}
+		if role := readPin(t, n.agent.dir, "role"); role != "master" {
+			t.Fatalf("restored role pin = %q, want master", role)
+		}
+		n.agent.start(t)
+	}
+}
+
+// copyTree copies from to the new directory to with owners and modes (mysqld
+// owns its data directory; the agent refuses a key file others can read).
+func copyTree(t *testing.T, from, to string) {
+	t.Helper()
+	if out, err := exec.Command("cp", "-a", from, to).CombinedOutput(); err != nil {
+		t.Fatalf("copy %s: %v: %s", from, err, out)
+	}
+}
+
+func wantQuarantineOnDisk(t *testing.T, n *e2eNode) {
+	t.Helper()
+	if role := readPin(t, n.agent.dir, "role"); role != "quarantined" {
+		t.Fatalf("role pin = %q, want quarantined", role)
+	}
+	if line, file := startLockOnDisk(t, n); !line || !file {
+		t.Fatalf("start lock: line %v, file %v", line, file)
+	}
+}
+
+// TestE2EReturnedOldMasterQuarantinedAgain: after a planned promote the old
+// master's machine is put back as it was before, as a restored VM snapshot
+// would: it is a writable master again, the agent knows nothing of the
+// promote, and the panel puts the quarantine back on its own.
+func TestE2EReturnedOldMasterQuarantinedAgain(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	restore := snapshotRestore(t, m)
+	e.promotePlannedTo(t, ra)
+	if _, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv()); open {
+		t.Fatal("master_returned open after an honest promote")
+	}
+	wantQuarantineOnDisk(t, m)
+
+	restore()
+	waitVar(t, m.db, "super_read_only", "ON")
+	waitForWithin(t, e2eWait, "master_returned saying the panel locked it again", func() bool {
+		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
+		return open && strings.Contains(a.Message, "Panel sendiri yang memasang karantina lagi")
+	})
+	e.wantQuarantined(t, m)
+	wantQuarantineOnDisk(t, m)
+}
+
+// TestE2ERootReopenedOldMasterLeftAlone: root opens the quarantined old
+// master on purpose (set-role master, unlock-master): the panel only says
+// so and leaves it writable, until "Pasang karantina lagi" is pressed.
+func TestE2ERootReopenedOldMasterLeftAlone(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	e.promotePlannedTo(t, ra)
+
+	runCLI(t, m, 0, "set-role", "master", "--ya")
+	// The old master holds the mark that the candidate opened: the command
+	// asks twice.
+	runCLIAnswering(t, m, 0, "ya\nbuka paksa\n", "unlock-master")
+	waitVar(t, m.db, "super_read_only", "OFF")
+	waitForWithin(t, e2eWait, "master_returned saying root opened it", func() bool {
+		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
+		return open && strings.Contains(a.Message, "mencatat root membukanya")
+	})
+	// Several rounds of the panel.
+	time.Sleep(30 * time.Second)
+	if v := globalVar(t, m.db, "super_read_only"); v != "OFF" {
+		t.Fatalf("super_read_only = %s: the panel locked what root opened", v)
+	}
+	if role := readPin(t, m.agent.dir, "role"); role != "master" {
+		t.Fatalf("role pin = %q, want master", role)
+	}
+	if _, err := m.db.Exec("INSERT INTO a.t VALUES (998, 'dibuka-root')"); err != nil {
+		t.Fatalf("write to the server root opened: %v", err)
+	}
+	if strings.Contains(e.logs.String(), "quarantine sent again") {
+		t.Fatal("the panel sent a quarantine by itself")
+	}
+
+	id := strconv.FormatInt(m.srv(), 10)
+	if page := e.ui.get("/servers/" + id); !strings.Contains(page, `action="/servers/`+id+`/requarantine"`) {
+		t.Fatalf("no Pasang karantina lagi button:\n%s", pageText(page))
+	}
+	loc := e.ui.postRedirect("/servers/"+id+"/requarantine",
+		url.Values{"confirm_token": {e.ui.confirmToken(web.ActRequarantine, "server", m.srv())}})
+	if loc != "/servers/"+id+"?pesan=karantina-terpasang" {
+		t.Fatalf("Pasang karantina lagi redirected to %q", loc)
+	}
+	waitVar(t, m.db, "super_read_only", "ON")
+	if _, err := m.db.Exec("INSERT INTO a.t VALUES (999, 'tidak-boleh')"); err == nil || !strings.Contains(err.Error(), "1290") {
+		t.Fatalf("a write after the button = %v, want refused", err)
+	}
+	wantQuarantineOnDisk(t, m)
+}

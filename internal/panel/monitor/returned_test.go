@@ -1,0 +1,176 @@
+package monitor
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// The Indonesian texts of the returned old master, letter for letter.
+const (
+	wantReturnedStatus = "Master lama setelah promote melapor sebagai master atau tidak baca-saja penuh; jangan biarkan aplikasi menulis ke sini"
+	wantReleasedStatus = "Master lama setelah promote, dibuka dengan sengaja oleh root; pastikan aplikasi hanya menulis ke satu server"
+	wantOtherPinStatus = "Master lama setelah promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu replica, bukan quarantined"
+	wantRebuildStatus  = "Master lama setelah promote; sedang dibangun ulang sebagai replika"
+)
+
+// TestQuarantinedStatusFollowsReport: the status and explanation of a
+// quarantined server say what its live report says, and nothing more.
+func TestQuarantinedStatusFollowsReport(t *testing.T) {
+	locked := quarSnap(&proto.StartLockState{Present: true, Locked: true})
+	neutral := DeriveQuarantined(false)
+	with := func(f func(s *proto.HealthSnapshot)) proto.HealthSnapshot {
+		s := locked
+		f(&s)
+		return s
+	}
+	for name, c := range map[string]struct {
+		snap     proto.HealthSnapshot
+		severity Severity
+		detail   string
+	}{
+		"locked": {locked, neutral.Severity, neutral.Detail},
+		// A start lock that cannot be read or placed is no return.
+		"no start lock": {with(func(s *proto.HealthSnapshot) { s.StartLock = &proto.StartLockState{Reason: "x"} }),
+			neutral.Severity, neutral.Detail},
+		"MySQL down, pin quarantined": {with(func(s *proto.HealthSnapshot) { s.MySQLOK = false }), neutral.Severity, neutral.Detail},
+		"pins unreadable, read-only": {with(func(s *proto.HealthSnapshot) { s.RolePin, s.PinError = "", "role: rusak" }),
+			neutral.Severity, neutral.Detail},
+		"pinned master":            {with(func(s *proto.HealthSnapshot) { s.RolePin = "master" }), SevCrit, wantReturnedStatus},
+		"pinned master MySQL down": {with(func(s *proto.HealthSnapshot) { s.RolePin, s.MySQLOK = "master", false }), SevCrit, wantReturnedStatus},
+		"writable":                 {with(func(s *proto.HealthSnapshot) { s.SuperReadOnly = false }), SevCrit, wantReturnedStatus},
+		"released": {with(func(s *proto.HealthSnapshot) {
+			s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
+			s.QuarantineRecords, s.RootRelease = "ok", "unknown"
+		}), SevCrit, wantReleasedStatus},
+		"pinned replica, read-only": {with(func(s *proto.HealthSnapshot) { s.RolePin = "replica" }), SevWarn, wantOtherPinStatus},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			mID, _, _ := r.quarantined(c.snap)
+			r.m.tick()
+			st := r.view(mID).Status
+			if st.Code != StatusQuarantined || st.Severity != c.severity || st.Detail != c.detail {
+				t.Fatalf("status = %+v, want %q %q", st, c.severity, c.detail)
+			}
+			e, ok := ExplainStatus(st.Code, false)
+			if own, has := ExplainQuarantine(st); has {
+				e, ok = own, true
+			}
+			claims := ok && strings.Contains(e.Text, "Panel mengunci MySQL-nya")
+			if want := c.detail == neutral.Detail; claims != want {
+				t.Fatalf("explanation %q; says the panel locked it = %v, want %v", e.Text, claims, want)
+			}
+		})
+	}
+}
+
+// TestQuarantinedStatusDuringRebuild: a rebuild opens MySQL on purpose
+// while it loads; a server pinned master is still a return then.
+func TestQuarantinedStatusDuringRebuild(t *testing.T) {
+	r := newRig(t)
+	mID, _, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+	if err := r.st.CreateJob(store.Job{ID: "j1", Kind: "create_replica", ServerID: mID, ParamsJSON: "{}", CreatedAt: r.clk.Now()}, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.UpdateJob("j1", store.JobRunning, 0, "", r.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.ReadOnly, s.SuperReadOnly = false, false })
+	ma.send()
+	if st := r.view(mID).Status; st.Severity != SevNeutral || st.Detail != wantRebuildStatus {
+		t.Fatalf("loading = %+v", st)
+	}
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = "master" })
+	ma.send()
+	if st := r.view(mID).Status; st.Detail != wantReturnedStatus {
+		t.Fatalf("pinned master during a rebuild = %+v", st)
+	}
+	// A rebuild that waits for an approval loads nothing.
+	if err := r.st.UpdateJob("j1", store.JobWaiting, 0, "", r.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = "quarantined" })
+	ma.send()
+	if st := r.view(mID).Status; st.Detail != wantReturnedStatus {
+		t.Fatalf("writable while the rebuild waits = %+v", st)
+	}
+}
+
+// TestMasterReturnedAlertEnds: master_returned stays while the report shows
+// the server open or says nothing, and ends once a live report shows it
+// fully read-only (after the message could go out), or its role changes.
+func TestMasterReturnedAlertEnds(t *testing.T) {
+	r := newRig(t)
+	mID, _, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false })
+	ma.send()
+	r.m.OldMasterReturned(mID, "satu")
+	r.m.OldMasterReturned(mID, "dua")
+	if as := r.alerts(mID, KindMasterReturned); len(as) != 1 || as[0].Message != "dua" {
+		t.Fatalf("alerts = %+v, want one with the newest message", as)
+	}
+	step := func(d time.Duration, what string) {
+		t.Helper()
+		r.clk.Add(d)
+		ma.send()
+		r.m.tick()
+		if !r.isOpen(mID, KindMasterReturned) {
+			t.Fatalf("%s: alert closed", what)
+		}
+	}
+	step(3*time.Minute, "still writable")
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.ReadOnly, s.SuperReadOnly = true, true })
+	step(3*time.Minute, "read-only but pinned master")
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.MySQLOK, s.RolePin = false, "quarantined" })
+	step(3*time.Minute, "MySQL down")
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.MySQLOK = true })
+	ma.send()
+	// A locked report that went stale proves nothing.
+	ma.detach()
+	r.clk.Add(10 * time.Minute)
+	r.m.tick()
+	if !r.isOpen(mID, KindMasterReturned) {
+		t.Fatal("closed on a stale report")
+	}
+	ma.attach()
+	ma.send()
+	r.m.tick()
+	as := r.alerts(mID, KindMasterReturned)
+	if len(as) != 1 || as[0].ClosedAt == nil || as[0].CloseReason != "server itu terbaca baca-saja penuh lagi; tulisan yang sempat masuk tidak ada di master baru" {
+		t.Fatalf("after locked = %+v", as)
+	}
+
+	// A new one is not closed before anyone could be told.
+	r.clk.Add(time.Hour)
+	ma.send()
+	r.m.OldMasterReturned(mID, "tiga")
+	r.clk.Add(30 * time.Second)
+	ma.send()
+	r.m.tick()
+	if !r.isOpen(mID, KindMasterReturned) {
+		t.Fatal("closed before the message could be sent")
+	}
+	if err := r.st.SetServerRole(mID, store.RoleUnassigned); err != nil {
+		t.Fatal(err)
+	}
+	r.m.tick()
+	if r.isOpen(mID, KindMasterReturned) {
+		t.Fatal("alert outlives the quarantine")
+	}
+}
+
+// TestPendingTextsAllowForRefusal: a quarantine is also pending after the
+// agent refused it, so no pending text may say only that the agent is out
+// of reach.
+func TestPendingTextsAllowForRefusal(t *testing.T) {
+	e, _ := ExplainStatus(StatusQuarantined, true)
+	for _, s := range []string{DeriveQuarantined(true).Detail, e.Text} {
+		if !strings.Contains(s, "belum terjangkau atau menolak karantina") {
+			t.Errorf("%q", s)
+		}
+	}
+}

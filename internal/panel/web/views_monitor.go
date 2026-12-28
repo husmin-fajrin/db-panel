@@ -133,6 +133,9 @@ func newStatusView(id int64, role string, v monitor.View, ok bool, now time.Time
 	if e, ok := monitor.ExplainStatus(st.Code, v.QuarantinePending); ok { // the statuses a promotion leaves
 		sv.Explain = &e
 	}
+	if e, ok := monitor.ExplainQuarantine(v.Status); ok && role == store.RoleQuarantined {
+		sv.Explain = &e
+	}
 	sv.DownGuide = role == store.RoleMaster && st.Code == monitor.StatusDown
 	return sv
 }

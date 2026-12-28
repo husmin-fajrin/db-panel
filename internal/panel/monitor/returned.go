@@ -1,0 +1,186 @@
+package monitor
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// An old master that the panel holds as quarantined can come back writable:
+// its machine restored from a copy taken before the promote, or root opening
+// it on purpose. The orchestrator raises master_returned and decides what to
+// send (orchestrator/quarantine_again.go); this file reads the reports for
+// the status, the explanation and the end of the alert.
+
+// KindMasterReturned: a server the panel holds as quarantined reported
+// itself pinned master or not fully read-only; critical.
+const KindMasterReturned = "master_returned"
+
+// QuarantineReading reads a report of a quarantined server. broken: it shows
+// the role pin master, or MySQL up and not fully read-only. locked: it shows
+// MySQL fully read-only under a quarantined pin ("" from an agent without
+// pins). Both false: unknown, which is neither a return nor proof of safety.
+// The start lock is not read here: one that cannot be read or placed is no
+// return (master_start_unguarded says it).
+func QuarantineReading(snap *proto.HealthSnapshot) (broken, locked bool) {
+	if snap == nil {
+		return false, false
+	}
+	pinRead := snap.PinError == ""
+	readOnly := snap.MySQLOK && snap.ReadOnly && snap.SuperReadOnly
+	broken = (pinRead && snap.RolePin == store.RoleMaster) || (snap.MySQLOK && !readOnly)
+	locked = !broken && readOnly && pinRead && (snap.RolePin == store.RoleQuarantined || snap.RolePin == "")
+	return broken, locked
+}
+
+// Status details of a quarantined server read from its reports.
+const (
+	// textReturnedStatus is P771.
+	textReturnedStatus = "Master lama setelah promote melapor sebagai master atau tidak baca-saja penuh; jangan biarkan " +
+		"aplikasi menulis ke sini"
+	// textReleasedStatus is P772.
+	textReleasedStatus = "Master lama setelah promote, dibuka dengan sengaja oleh root; pastikan aplikasi hanya menulis " +
+		"ke satu server"
+	// textOtherPinStatus is P773, before the pinned role and textOtherPinStatusEnd.
+	textOtherPinStatus    = "Master lama setelah promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu "
+	textOtherPinStatusEnd = ", bukan quarantined"
+	// textRebuildingStatus is P774.
+	textRebuildingStatus = "Master lama setelah promote; sedang dibangun ulang sebagai replika"
+)
+
+// Explanations of the statuses above (they replace StatusQuarantined's,
+// which says the panel holds the server locked).
+var (
+	expReturned = Explanation{
+		// P775.
+		Text: "Server ini master lama dari sebuah promote, tetapi sekarang tidak terkunci penuh. Tulisan yang masuk " +
+			"ke sini tidak ada di master baru.",
+		// P776.
+		Advice: `Ikuti petunjuk di peringatan "Master lama terbuka kembali"`,
+	}
+	expOtherPin = Explanation{
+		// P777.
+		Text: "Server ini master lama dari sebuah promote. Peran yang dipin di servernya bukan quarantined, jadi agent " +
+			"tidak menjaganya tetap terkunci.",
+		// P778.
+		Advice: "Bila server ini tidak boleh ditulis lagi, jalankan di server ini: sudo dbpanel agent set-role " +
+			"quarantined, lalu sudo dbpanel agent set-source dengan alamat dan port master baru",
+	}
+	// P779.
+	expRebuilding = Explanation{Text: "Server ini master lama yang sedang dibangun ulang; MySQL-nya dibuka sementara " +
+		"untuk memuat data."}
+)
+
+// ExplainQuarantine is the explanation of a quarantined server's status read
+// from its reports; false for every other status, DeriveQuarantined's among
+// them (ExplainStatus reads those).
+func ExplainQuarantine(st Status) (Explanation, bool) {
+	switch {
+	case st.Code != StatusQuarantined:
+		return Explanation{}, false
+	case st.Detail == textReturnedStatus || st.Detail == textReleasedStatus:
+		return expReturned, true
+	case strings.HasPrefix(st.Detail, textOtherPinStatus):
+		return expOtherPin, true
+	case st.Detail == textRebuildingStatus:
+		return expRebuilding, true
+	}
+	return Explanation{}, false
+}
+
+// reportOf is s's report while it says something of now: not away, not from
+// the backlog and not restored from the store. The caller holds mu.
+func (m *Monitor) reportOf(s *serverState, now time.Time, fromReport bool) *proto.HealthSnapshot {
+	if _, away := agentOffline(s.online || fromReport, s.offlineSince, m.staleBase(s, now), now, m.settings.StaleAfter); away ||
+		s.snapBacklog || s.snapRestored {
+		return nil
+	}
+	return s.snap
+}
+
+// rebuildRuns: a rebuild of id is running, which opens MySQL on purpose
+// while it loads. A rebuild that only waits loads nothing.
+func (m *Monitor) rebuildRuns(id int64) bool {
+	j, busy, err := m.st.ActiveJobForServer(id)
+	if err != nil {
+		m.log.Warn("quarantined status: active job", "server_id", id, "err", err)
+		return false
+	}
+	// orchestrator.KindCreateReplica, which a rebuild of an old master is.
+	return busy && j.Kind == "create_replica" && j.Status == store.JobRunning
+}
+
+// quarantinedStatus is DeriveQuarantined corrected by what the server's
+// report says at now. A quarantine never delivered keeps its own status.
+// The caller holds mu.
+func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fromReport bool) Status {
+	st := DeriveQuarantined(s.quarantinePending)
+	snap := m.reportOf(s, now, fromReport)
+	if s.quarantinePending || snap == nil || s.receivedAt.Before(s.quarantinedAt) {
+		return st
+	}
+	broken, locked := QuarantineReading(snap)
+	said := func(sev Severity, detail string) Status {
+		return Status{Code: StatusQuarantined, Severity: sev, Detail: detail}
+	}
+	switch {
+	case broken && !(snap.PinError == "" && snap.RolePin == store.RoleQuarantined && m.rebuildRuns(id)):
+		if snap.RootRelease != "" {
+			return said(SevCrit, textReleasedStatus)
+		}
+		return said(SevCrit, textReturnedStatus)
+	case broken:
+		return said(SevNeutral, textRebuildingStatus)
+	case !locked && snap.PinError == "" && snap.MySQLOK &&
+		(snap.RolePin == store.RoleReplica || snap.RolePin == store.RoleUnassigned):
+		return said(SevWarn, textOtherPinStatus+snap.RolePin+textOtherPinStatusEnd)
+	}
+	return st
+}
+
+// returnedTold is how long master_returned stays at least, when no message
+// of it went out, so that the notifier can send one.
+const returnedTold = 2 * time.Minute
+
+// returnedLockedReason is P791, the close reason of master_returned.
+const returnedLockedReason = "server itu terbaca baca-saja penuh lagi; tulisan yang sempat masuk tidak ada di master baru"
+
+// returnedEnds is why an open master_returned of a server still quarantined
+// is over at now; "" while it is not. The caller holds mu.
+func (m *Monitor) returnedEnds(a store.Alert, s *serverState, now time.Time) string {
+	if _, locked := QuarantineReading(m.reportOf(s, now, false)); !locked {
+		return ""
+	}
+	if a.NotifyCount == 0 && now.Sub(a.OpenedAt) < returnedTold {
+		return ""
+	}
+	return returnedLockedReason
+}
+
+// OldMasterReturned opens master_returned for serverID with msg, or puts msg
+// in the open one.
+func (m *Monitor) OldMasterReturned(serverID int64, msg string) {
+	m.raise(serverID, KindMasterReturned, msg)
+}
+
+// oldMasterTriedAt is TriedAt of the old master's entry in p
+// (orchestrator.PromotionServer); zero when it has none.
+func oldMasterTriedAt(p store.Promotion) time.Time {
+	var list []struct {
+		Role    string     `json:"role"`
+		TriedAt *time.Time `json:"tried_at"`
+	}
+	if json.Unmarshal([]byte(p.ReplicasJSON), &list) != nil {
+		return time.Time{}
+	}
+	for _, e := range list {
+		// orchestrator.PromotionOldMaster
+		if e.Role == "old_master" && e.TriedAt != nil {
+			return *e.TriedAt
+		}
+	}
+	return time.Time{}
+}
