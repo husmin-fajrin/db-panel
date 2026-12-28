@@ -65,6 +65,9 @@ const (
 	ActJobCancelPromote = "job_cancel_promote"
 	// ActRequarantine is "Pasang karantina lagi" on an old master (heavy).
 	ActRequarantine = "requarantine"
+	// ActAckOpen is "Server ini memang dibuka dengan sengaja" (light: it
+	// only ends an alert).
+	ActAckOpen = "ack-open"
 )
 
 // Light actions (spec 5.1, "Jendela kata sandi"): inside the session's
@@ -89,7 +92,7 @@ const textConfirmHeadingWindow = "Konfirmasi tindakan"
 
 // lightActions are the actions whose token may come through the window.
 var lightActions = []string{ActRepairToken, ActMasterSource, ActPrepareMaster, ActConnectMySQL, ActStopReplica,
-	ActTelegram}
+	ActTelegram, ActAckOpen}
 
 // passwordWindow is how long a proved password spares the session's light
 // actions the password: from the login or the last right password in
@@ -108,7 +111,7 @@ var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobCo
 var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActCreateReplica, ActAddDatabases, ActUnlockMaster,
 	ActPrepareMasterAgain, ActMySQLTLS, ActPromote, ActCertUpload, ActCertRevert, ActCertNames,
 	ActRebuildOldMaster, ActSalvageDownload, ActSalvageDelete, ActRepairToken, ActMasterSource, ActPrepareMaster,
-	ActConnectMySQL, ActStopReplica, ActTelegram, ActRequarantine}
+	ActConnectMySQL, ActStopReplica, ActTelegram, ActRequarantine, ActAckOpen}
 
 // fileActions are the confirmActions issued only for one salvage file,
 // as "<action>:<name>" (spec 5.4: the token is issued for that file).

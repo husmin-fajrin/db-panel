@@ -55,6 +55,8 @@ type serverState struct {
 	// quarantinedAt: when the quarantine on record was last sent; a report
 	// taken before it says nothing about the quarantine. Zero: unknown.
 	quarantinedAt time.Time
+	// promotion is the one that quarantined the server (ReleasedSince).
+	promotion store.Promotion
 	// awaitFresh is when the store last changed how this replica is
 	// judged (its state became ready or attention, or paused flipped):
 	// until a report taken at or after it arrives, or freshBound passes,
@@ -466,6 +468,7 @@ func (m *Monitor) resolveQuarantined(id int64, s *serverState) error {
 	case err == nil:
 		s.quarantinePending = oldMasterState(p) == quarantineStatePending
 		s.quarantinedAt = oldMasterTriedAt(p)
+		s.promotion = p
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}

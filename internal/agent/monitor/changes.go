@@ -46,6 +46,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		(prev.PinError == "") != (cur.PinError == ""),
 		prev.QuarantineRecords != cur.QuarantineRecords,
 		prev.QuarantinePromotion != cur.QuarantinePromotion, prev.RootRelease != cur.RootRelease,
+		prev.RootReleaseAt != cur.RootReleaseAt,
 		diskLevel(prev, diskWarn, diskCrit) != diskLevel(cur, diskWarn, diskCrit),
 		connHigh(prev, connPct) != connHigh(cur, connPct),
 		prev.MySQLOK && cur.MySQLOK && cur.UptimeSec < prev.UptimeSec,

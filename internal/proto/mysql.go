@@ -671,6 +671,10 @@ type QuarantineParams struct {
 	// then takes it only on a server pinned master with no root release on
 	// record and no knowledge of PromotionID.
 	Automatic bool `json:"automatic,omitempty"`
+	// PromotedAgoSec is how long ago the promotion began, by the panel's
+	// clock. With Automatic, a release recorded longer ago than that is from
+	// before it and does not count. 0: unknown, every release counts.
+	PromotedAgoSec int64 `json:"promoted_ago_sec,omitempty"`
 }
 
 // QuarantineResult is the answer to mysql.quarantine. Applied is false

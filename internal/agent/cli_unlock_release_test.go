@@ -41,11 +41,11 @@ func TestUnlockMasterRecordsRootRelease(t *testing.T) {
 			// What the record says when MySQL is opened.
 			var atOpen []string
 			r.fs.onOpen = func() {
-				_, _, released := r.p.QuarantineRecords()
+				_, _, released, _ := r.p.QuarantineRecords()
 				atOpen = append(atOpen, released)
 			}
 			code, out, errOut := r.run("ya\nya\n")
-			_, _, released := r.p.QuarantineRecords()
+			_, _, released, _ := r.p.QuarantineRecords()
 			if released != c.record {
 				t.Errorf("release = %q, want %q (code %d, %q, %q)", released, c.record, code, out, errOut)
 			}

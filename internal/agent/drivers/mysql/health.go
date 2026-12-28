@@ -52,7 +52,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	s.RolePin, s.SourcePin, s.PinError = d.pins.Report()
 	// Read after the role: a release is on record before the role it
 	// releases (quarantine_record.go).
-	s.QuarantineRecords, s.QuarantinePromotion, s.RootRelease = d.pins.QuarantineRecords()
+	s.QuarantineRecords, s.QuarantinePromotion, s.RootRelease, s.RootReleaseAt = d.pins.QuarantineRecords()
 	if s.StartLock = d.StartLock(); s.StartLock == nil && d.pins.RoleIs(roleQuarantined) {
 		// Before the guard's first check (every agent start): check it
 		// here (it only reads files and runs --print-defaults) rather

@@ -3,6 +3,9 @@ package mysql
 import (
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -31,33 +34,44 @@ const (
 // promotionIDRe is a promotion id as the panel makes it.
 var promotionIDRe = regexp.MustCompile(`^[0-9a-z-]{1,64}$`)
 
-// readRecord reads one of the two records: "" when absent. A file that
-// cannot be trusted or does not hold an id is an error, never "absent".
-func (p *Pins) readRecord(name string) (string, error) {
+// releaseSlack covers the whole seconds the two sides of an age comparison
+// are kept in (allowAutomaticQuarantine).
+const releaseSlack = 5
+
+// readRecord reads one of the two records: "" when absent. The release is
+// "<id>@<Unix seconds>", at 0 when it names no time. A file that cannot be
+// trusted or does not hold this is an error, never "absent".
+func (p *Pins) readRecord(name string) (id string, at int64, err error) {
 	v, ok, err := readPinFile(p.path(name))
 	if err != nil || !ok {
-		return "", err
+		return "", 0, err
 	}
-	if !promotionIDRe.MatchString(v) {
-		return "", fmt.Errorf("%s does not hold a promotion id", p.path(name))
+	id, when, timed := strings.Cut(v, "@")
+	if timed && name == RootReleaseFile {
+		at, err = strconv.ParseInt(when, 10, 64)
+	} else if timed {
+		id = v
 	}
-	return v, nil
+	if err != nil || !promotionIDRe.MatchString(id) {
+		return "", 0, fmt.Errorf("%s does not hold a promotion id", p.path(name))
+	}
+	return id, at, nil
 }
 
 // QuarantineRecords is what the health reports say of the two records
 // (proto.HealthSnapshot.QuarantineRecords and the two fields beside it).
-func (p *Pins) QuarantineRecords() (state, known, released string) {
+func (p *Pins) QuarantineRecords() (state, known, released string, releasedAt int64) {
 	if p == nil {
-		return "", "", ""
+		return "", "", "", 0
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	known, kerr := p.readRecord(QuarantinePromotionFile)
-	released, rerr := p.readRecord(RootReleaseFile)
+	known, _, kerr := p.readRecord(QuarantinePromotionFile)
+	released, releasedAt, rerr := p.readRecord(RootReleaseFile)
 	if kerr != nil || rerr != nil {
-		return proto.QuarantineRecordsUnreadable, "", ""
+		return proto.QuarantineRecordsUnreadable, "", "", 0
 	}
-	return proto.QuarantineRecordsOK, known, released
+	return proto.QuarantineRecordsOK, known, released, releasedAt
 }
 
 // RecordQuarantine records that the quarantine of promotion id ("" from a
@@ -85,11 +99,11 @@ func (p *Pins) RecordRootRelease() error {
 }
 
 func (p *Pins) recordRootReleaseLocked() error {
-	id, err := p.readRecord(QuarantinePromotionFile)
+	id, _, err := p.readRecord(QuarantinePromotionFile)
 	if err != nil || id == "" {
 		id = proto.RootReleaseUnknown
 	}
-	return writePin(p.path(RootReleaseFile), id)
+	return writePin(p.path(RootReleaseFile), fmt.Sprintf("%s@%d", id, time.Now().Unix()))
 }
 
 // textAutomaticRefused is P801: the panel's own re-send refused because
@@ -100,9 +114,10 @@ const textAutomaticRefused = "karantina otomatis ditolak karena agent tidak bisa
 
 // allowAutomaticQuarantine is the agent's own check of a quarantine the
 // panel sends by itself (proto.QuarantineParams.Automatic): only a server
-// pinned master, with no release on record and no knowledge of that
-// promotion. Anything unreadable refuses.
-func (p *Pins) allowAutomaticQuarantine(id string) error {
+// pinned master, with no release on record since the promotion began (ago
+// seconds before now; 0 unknown) and no knowledge of that promotion.
+// Anything unreadable refuses.
+func (p *Pins) allowAutomaticQuarantine(id string, ago int64) error {
 	refuse := func(why string) error {
 		return &commands.ParamError{Msg: fmt.Sprintf(textAutomaticRefused, why)}
 	}
@@ -113,11 +128,11 @@ func (p *Pins) allowAutomaticQuarantine(id string) error {
 	if role != roleMaster {
 		return refuse("peran yang dipin bukan master")
 	}
-	state, known, released := p.QuarantineRecords()
+	state, known, released, at := p.QuarantineRecords()
 	switch {
 	case state != proto.QuarantineRecordsOK:
 		return refuse("catatan karantina di server ini tidak bisa dibaca")
-	case released != "":
+	case released != "" && (released == id || at == 0 || ago <= 0 || time.Now().Unix()-at <= ago+releaseSlack):
 		return refuse("ada catatan bahwa root membuka server ini")
 	case id == "" || known == id:
 		return refuse("agent masih mengenal promote itu")

@@ -31,6 +31,11 @@ type fakeHealth struct {
 	checks []int64
 	green  map[int64]bool
 	st     *store.Store // the role pin of a green server; nil: none
+	// answers: what the agent of a server says when CheckNow asks, stamped
+	// with clock (time.Now when nil).
+	answers map[int64]proto.HealthSnapshot
+	clock   func() time.Time
+	mute    map[int64]bool // CheckNow of these fails
 }
 
 func (h *fakeHealth) markGreen(id int64) {
@@ -88,7 +93,37 @@ func (h *fakeHealth) CheckNow(_ context.Context, id int64) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.checks = append(h.checks, id)
+	if h.mute[id] {
+		return errors.New("no answer")
+	}
+	if snap, ok := h.answers[id]; ok {
+		now := time.Now()
+		if h.clock != nil {
+			now = h.clock()
+		}
+		h.views[id] = monitor.View{ServerID: id, Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: now,
+			ArrivedAt: now, Snap: &snap}
+	}
 	return nil
+}
+
+// answer makes the agent of id answer CheckNow with snap; nil: no answer.
+func (h *fakeHealth) answer(id int64, snap *proto.HealthSnapshot) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.answers == nil {
+		h.answers = map[int64]proto.HealthSnapshot{}
+	}
+	if h.mute == nil {
+		h.mute = map[int64]bool{}
+	}
+	h.mute[id] = snap == nil
+	if snap == nil {
+		delete(h.answers, id)
+		delete(h.views, id)
+		return
+	}
+	h.answers[id] = *snap
 }
 
 func (h *fakeHealth) View(id int64) (monitor.View, bool) {
@@ -496,6 +531,7 @@ func TestPromoteEmergencyQuarantineDeferredUntilOnline(t *testing.T) {
 
 	// The old master comes back: quarantined at once.
 	g.m.attach()
+	g.h.answer(g.m.id, &proto.HealthSnapshot{RolePin: "master"})
 	e.r.OnOnline(g.m.id)
 	e.waitFor("quarantine", func() bool { return g.m.count("mysql.quarantine") == 1 })
 	e.waitFor("quarantine recorded", func() bool { return !QuarantinePending(g.promotion()) })
@@ -563,6 +599,7 @@ func TestPendingQuarantineSentAfterSecondPromote(t *testing.T) {
 	// A's agent connects; its quarantine fails: still pending.
 	g.m.fail("mysql.quarantine", "master baru tidak bisa dibaca")
 	g.m.attach()
+	g.h.answer(g.m.id, &proto.HealthSnapshot{RolePin: "master"})
 	e.r.OnOnline(g.m.id)
 	e.waitFor("quarantine sent", func() bool { return g.m.count("mysql.quarantine") == 1 })
 	e.waitFor("the failure recorded", func() bool {

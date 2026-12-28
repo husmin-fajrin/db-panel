@@ -4751,14 +4751,28 @@ Sisanya mengikuti keadaan yang dilaporkan:
 - Pin tidak terbaca: "Pin peran di server itu tidak bisa dibaca, jadi
   karantina tidak bisa dikirim ke sana. Putuskan aplikasi dari server itu bila
   aplikasi tidak boleh menulis ke sana."
-- Panel mencoba sendiri dan gagal: "Panel sudah mencoba memasang karantina
-  lagi sendiri tetapi belum berhasil, dan mencobanya lagi berkala: <sebab>.
-  Bila karantina terus ditolak dan server itu harus dikunci, jalankan di sana:
-  sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source
-  <host:port master baru>."
-- Selama belum terkunci: "Bila justru server itu yang dipakai aplikasi, jangan
-  kunci; sesudah aplikasi tidak lagi menulis ke <master baru>, hapus server itu
-  dari panel."
+- Tentang kiriman panel sendiri, satu di antara: "Panel tidak akan menguncinya
+  sendiri selama peringatan ini terbuka."; "Panel tidak menguncinya sendiri
+  karena saat server itu terbaca terbuka, master baru tidak terbaca hidup dan
+  bisa ditulis, dan panel tidak akan mencobanya sendiri lagi."; "Panel tidak
+  menguncinya sendiri karena saat itu masih ada pekerjaan atau promote yang
+  berjalan, dan panel tidak akan mencobanya sendiri lagi."; "Panel sudah satu
+  kali mencoba memasang karantina sendiri dan hasilnya tidak diketahui; panel
+  tidak akan mencoba lagi."; "Panel sudah satu kali mencoba memasang karantina
+  sendiri dan gagal: <sebab>. Panel tidak akan mencoba lagi. Bila karantina
+  terus ditolak dan server itu harus dikunci, jalankan di sana: sudo dbpanel
+  agent set-role quarantined, lalu sudo dbpanel agent set-source <host:port
+  master baru>."; atau "Panel sudah satu kali memasang karantina sendiri, tetapi
+  server itu terbaca terbuka lagi; panel tidak akan mencoba lagi."
+- Cara membiarkannya terbuka, satu di antara: bila agent mencatat root
+  membukanya, "Bila server itu memang sengaja dibuka, jangan kunci; tekan
+  "Server ini memang dibuka dengan sengaja" di halaman server itu untuk menutup
+  peringatan ini."; bila server itu boleh dihapus (aplikasi sudah dinyatakan
+  dialihkan, dan bukan server panel), "Bila justru server itu yang dipakai
+  aplikasi, jangan kunci; sesudah aplikasi tidak lagi menulis ke <master baru>,
+  hapus server itu dari panel."; selain itu "Bila justru server itu yang dipakai
+  aplikasi, jangan kunci; biarkan terbuka. Peringatan ini tetap terbuka selama
+  server itu terbuka."
 
 Sesudah laporan terbaca baca-saja penuh lagi, pesannya berakhir "Sekarang
 server itu terbaca baca-saja penuh lagi.", ditambah "Panel sendiri yang
@@ -4770,16 +4784,39 @@ penuh lagi; tulisan yang sempat masuk tidak ada di master baru". Ia juga
 berakhir bila peran server di panel berubah (dibangun ulang, dihapus, atau
 dijadikan master lewat promote berikutnya).
 
-**Kapan panel mengunci sendiri.** Hanya bila agent server itu memastikan bahwa
-ia kembali ke keadaan sebelum promote: agent mencatat karantina promote itu
-waktu dipasang, lalu sekarang melapor tidak mengenal promote itu, tidak
-mencatat root membuka server, dan peran yang dipin `master`. Agent mencatat
-pembukaan oleh root pada `unlock-master` dan pada `set-role` ke peran selain
-`quarantined`. Agent versi lama, catatan yang tidak terbaca, catatan
-pembukaan apa pun, karantina yang dulu dipasang tanpa dicatat agent, atau
-pekerjaan yang masih berjalan atau menunggu di server itu: panel hanya
-memberi tahu, dan Anda yang memutuskan. Karena itu catatan pembukaan lama yang
-ikut masuk ke snapshot juga membuat panel tidak mengunci sendiri.
+**Kapan panel mengunci sendiri.** Paling banyak satu kali untuk satu
+peringatan, diputuskan pada laporan pertama yang menunjukkan server itu terbuka,
+dan hanya bila semua ini benar: agent mencatat karantina promote itu waktu
+dipasang; agent sekarang melapor tidak mengenal promote itu, tidak mencatat root
+membuka server sesudah promote itu, dan peran yang dipin `master`; tidak ada
+pekerjaan atau promote yang berjalan; dan master baru saat itu terbaca hidup dan
+bisa ditulis. Bila satu saja tidak terpenuhi, atau kiriman itu ditolak atau
+gagal, panel tidak mencoba lagi untuk peringatan itu, juga sesudah panel dimulai
+ulang: tinggal peringatan dan tombol. Peringatan baru, sesudah yang lama
+berakhir, dinilai lagi. Karena itu master lama yang dipulihkan sengaja selagi
+master baru mati tidak dikunci panel, juga sesudah master baru hidup lagi.
+
+Agent mencatat pembukaan oleh root, beserta waktunya, pada `unlock-master` dan
+pada `set-role` ke peran selain `quarantined`. Catatan dari sebelum promote
+(misalnya ikut masuk ke snapshot) tidak dihitung. Untuk karantina yang masih
+tertunda, panel menunggu laporan baru dulu dan tidak mengirimnya ke server yang
+dibuka root sesudah promote, atau yang catatannya tidak terbaca; agent versi
+lama tidak bisa mengatakannya, jadi karantina tertunda tetap dikirim seperti
+biasa.
+
+**Server ini memang dibuka dengan sengaja.** Tombol itu ada di kotak Master
+lama bila agent mencatat root membukanya dan peringatannya terbuka. Tidak ada
+yang dikirim ke server: peringatan ditutup dengan keterangan "diakui: server itu
+memang dibuka dengan sengaja", dan halaman server tetap mengatakan "Server ini
+terbuka dan tidak dikunci panel: root membukanya dengan sengaja. Tulisan yang
+masuk ke sini tidak ada di master baru.". Peringatan muncul lagi bila keadaannya
+berubah (dibuka lagi, atau sempat terkunci lalu terbuka). Konfirmasinya: "Tutup
+peringatan untuk <server>? Server ini tetap terbuka dan tidak dikunci panel;
+pastikan aplikasi hanya menulis ke satu server. Peringatan muncul lagi bila
+keadaannya berubah." Sesudahnya halaman berkata "Peringatan ditutup. Server ini
+tetap terbuka dan tidak dikunci panel.", atau menolak dengan "Peringatan tidak
+ditutup: agent server itu sekarang tidak melaporkan bahwa server ini terbuka
+karena dibuka root sesudah promote."
 
 **Pasang karantina lagi.** Tombol itu meminta konfirmasi dengan kata sandi
 panel. MySQL server itu dibuat baca-saja dan kunci startnya dipasang;
@@ -4797,8 +4834,11 @@ topologinya.".
 
 **Teks lain di keadaan ini.** Status server: "Master lama setelah promote
 melapor sebagai master atau tidak baca-saja penuh; jangan biarkan aplikasi
-menulis ke sini", "Master lama setelah promote, dibuka dengan sengaja oleh
-root; pastikan aplikasi hanya menulis ke satu server", "Master lama setelah
+menulis ke sini", "Master lama setelah promote, terbuka: root
+membukanya dengan sengaja dan panel tidak menguncinya; pastikan aplikasi hanya
+menulis ke satu server", "Master lama setelah promote, dibuka root dengan
+sengaja; karantina yang tertunda tidak dikirim ke sana", "Master lama setelah
+promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui", "Master lama setelah
 promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu <peran>,
 bukan quarantined", atau "Master lama setelah promote; sedang dibangun ulang
 sebagai replika". Penjelasannya: "Server ini master lama dari sebuah promote,
@@ -4809,7 +4849,20 @@ servernya bukan quarantined, jadi agent tidak menjaganya tetap terkunci."
 (saran: "Bila server ini tidak boleh ditulis lagi, jalankan di server ini: sudo
 dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source dengan
 alamat dan port master baru"); atau "Server ini master lama yang sedang
-dibangun ulang; MySQL-nya dibuka sementara untuk memuat data.". Di kotak Master
+dibangun ulang; MySQL-nya dibuka sementara untuk memuat data.". Untuk yang
+dibuka root: "Server ini master lama dari sebuah promote yang dibuka root dengan
+sengaja. Panel tidak menguncinya, dan tulisan yang masuk ke sini tidak ada di
+master baru." (saran: "Pastikan aplikasi hanya menulis ke satu server"); "Server
+ini master lama dari sebuah promote yang belum dikarantina. Root membukanya
+dengan sengaja, jadi panel tidak mengirim karantina ke sana." (saran: "Bila
+server ini harus dikunci, jalankan di server ini: sudo dbpanel agent set-role
+quarantined, lalu sudo dbpanel agent set-source dengan alamat dan port master
+baru"); dan yang belum diketahui: "Server ini master lama dari sebuah promote.
+Terakhir terbaca tidak terkunci penuh dan sekarang tidak ada laporan baru, jadi
+panel tidak tahu apakah server ini terkunci." (saran: "Periksa server itu dan
+agent-nya; jangan anggap server ini terkunci"). Judul kotak Master
+lama menjadi "terbuka, tidak dikunci panel" atau "karantina pernah dipasang"
+selama server itu terbaca terbuka atau peringatannya terbuka. Di kotak Master
 lama, bila root yang membukanya: "Agent mencatat server ini dibuka dengan
 sengaja oleh root. Memasang karantina lagi akan menguncinya.". Konfirmasi
 tombol: "Pasang karantina lagi di <server>: MySQL-nya dibuat baca-saja dan

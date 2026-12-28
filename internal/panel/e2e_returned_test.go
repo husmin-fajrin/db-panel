@@ -130,6 +130,38 @@ func TestE2EReturnedOldMasterQuarantinedAgain(t *testing.T) {
 	wantQuarantineOnDisk(t, m)
 }
 
+// TestE2EReturnedNewMasterDeadNeverQuarantined: the old master is put back
+// while the new master is dead, as an admin restoring it on purpose: the
+// panel only says so, also after the new master returns.
+func TestE2EReturnedNewMasterDeadNeverQuarantined(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	restore := snapshotRestore(t, m)
+	e.promotePlannedTo(t, ra)
+	ra.agent.stop(t)
+	killMySQL(t, ra.inst)
+
+	restore()
+	waitForWithin(t, e2eWait, "master_returned saying the panel will not try", func() bool {
+		a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv())
+		return open && strings.Contains(a.Message, "panel tidak akan mencobanya sendiri lagi")
+	})
+	restartMySQL(t, ra.inst)
+	ra.agent.start(t)
+	// Several rounds of the panel.
+	time.Sleep(45 * time.Second)
+	if v := globalVar(t, m.db, "super_read_only"); v != "OFF" {
+		t.Fatalf("super_read_only = %s: the panel locked the server by itself", v)
+	}
+	if role := readPin(t, m.agent.dir, "role"); role != "master" {
+		t.Fatalf("role pin = %q, want master", role)
+	}
+	if strings.Contains(e.logs.String(), "quarantine sent again") {
+		t.Fatal("the panel sent a quarantine by itself")
+	}
+}
+
 // TestE2ERootReopenedOldMasterLeftAlone: root opens the quarantined old
 // master on purpose (set-role master, unlock-master): the panel only says
 // so and leaves it writable, until "Pasang karantina lagi" is pressed.
@@ -164,10 +196,29 @@ func TestE2ERootReopenedOldMasterLeftAlone(t *testing.T) {
 	}
 
 	id := strconv.FormatInt(m.srv(), 10)
+	page := e.ui.get("/servers/" + id)
+	if !strings.Contains(page, "Server ini terbuka dan tidak dikunci panel") {
+		t.Fatalf("the page does not say the server is open:\n%s", pageText(page))
+	}
+	loc := e.ui.postRedirect("/servers/"+id+"/ack-open",
+		url.Values{"confirm_token": {e.ui.confirmToken(web.ActAckOpen, "server", m.srv())}})
+	if loc != "/servers/"+id+"?pesan=peringatan-ditutup" {
+		t.Fatalf("the acknowledgement redirected to %q", loc)
+	}
+	if _, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv()); open {
+		t.Fatal("master_returned open after the acknowledgement")
+	}
+	time.Sleep(20 * time.Second)
+	if a, open := openAlert(t, p, healthmon.KindMasterReturned, m.srv()); open {
+		t.Fatalf("master_returned back after the acknowledgement: %s", a.Message)
+	}
+	if v := globalVar(t, m.db, "super_read_only"); v != "OFF" {
+		t.Fatalf("super_read_only = %s after the acknowledgement", v)
+	}
 	if page := e.ui.get("/servers/" + id); !strings.Contains(page, `action="/servers/`+id+`/requarantine"`) {
 		t.Fatalf("no Pasang karantina lagi button:\n%s", pageText(page))
 	}
-	loc := e.ui.postRedirect("/servers/"+id+"/requarantine",
+	loc = e.ui.postRedirect("/servers/"+id+"/requarantine",
 		url.Values{"confirm_token": {e.ui.confirmToken(web.ActRequarantine, "server", m.srv())}})
 	if loc != "/servers/"+id+"?pesan=karantina-terpasang" {
 		t.Fatalf("Pasang karantina lagi redirected to %q", loc)

@@ -362,6 +362,7 @@ func TestPendingQuarantineLogsP160WhenOldMasterWritable(t *testing.T) {
 		id := g.promotion().JobID
 		g.m.attach()
 		g.h.set(g.m.id, writableMaster(time.Now()))
+		g.h.answer(g.m.id, writableMaster(time.Now()).Snap)
 		e.r.OnOnline(g.m.id)
 		e.waitFor("quarantine recorded", func() bool { return !g.pending() })
 		if n := strings.Count(e.jobLog(id), wantP160); n != 1 {

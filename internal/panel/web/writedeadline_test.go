@@ -29,6 +29,7 @@ func TestAgentWaitRoutes(t *testing.T) {
 		"POST /servers/{id}/salvage/{name}/delete": orchestrator.WaitCall,
 		"POST /masters/{id}/unlock":                orchestrator.WaitCall,
 		"POST /servers/{id}/requarantine":          2 * orchestrator.WaitCall,
+		"POST /servers/{id}/ack-open":              2 * orchestrator.WaitCall,
 		"POST /masters/{id}/promote":               2 * orchestrator.WaitPromoteView,
 		"POST /masters/{id}/replicas":              orchestrator.WaitStartCreateReplica + 3*web.PageCallTimeout,
 		"POST /replicas/{id}/stop":                 orchestrator.WaitCall,

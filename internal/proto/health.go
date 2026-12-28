@@ -62,6 +62,10 @@ type HealthSnapshot struct {
 	QuarantineRecords   string `json:"quarantine_records,omitempty"`
 	QuarantinePromotion string `json:"quarantine_promotion,omitempty"`
 	RootRelease         string `json:"root_release,omitempty"`
+	// RootReleaseAt is when RootRelease was recorded, in Unix seconds of the
+	// agent's clock (ClockUnixMS); 0 when unknown. It tells a release made
+	// before a promotion from one made after it.
+	RootReleaseAt int64 `json:"root_release_at,omitempty"`
 
 	// OpenNeedsRoot and OpenNeedsRootKind are MySQLStatus's (spec 5.5),
 	// carried by the periodic report too, so that the panel's gate reads

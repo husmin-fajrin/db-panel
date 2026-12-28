@@ -277,6 +277,7 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("GET /servers/{id}/connections-fragment", quiet(a.connectionsFragment))
 	handle("POST /servers/{id}/leftover", authedPost(a.startLeftover))
 	handle("POST /servers/{id}/requarantine", authedPost(a.requarantine))
+	handle("POST /servers/{id}/ack-open", authedPost(a.acknowledgeOpen))
 	handle("POST /servers/{id}/salvage", authedPost(a.startSalvage))
 	handle("GET /servers/{id}/salvage/{name}", authed(a.salvageDownload))
 	handle("POST /servers/{id}/salvage/{name}/delete", authedPost(a.salvageDelete))
@@ -384,6 +385,7 @@ var agentWaitRoutes = map[string]time.Duration{
 	"POST /servers/{id}/salvage/{name}/delete": orchestrator.WaitCall,
 	"POST /masters/{id}/unlock":                orchestrator.WaitCall,
 	"POST /servers/{id}/requarantine":          2 * orchestrator.WaitCall,
+	"POST /servers/{id}/ack-open":              2 * orchestrator.WaitCall,
 	"POST /replicas/{id}/stop":                 orchestrator.WaitCall,
 	"POST /replicas/{id}/start":                orchestrator.WaitCall,
 	"POST /replicas/{id}/relock":               orchestrator.WaitCall,

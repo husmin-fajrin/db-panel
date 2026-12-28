@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,6 +20,31 @@ import (
 // KindMasterReturned: a server the panel holds as quarantined reported
 // itself pinned master or not fully read-only; critical.
 const KindMasterReturned = "master_returned"
+
+// PromotionID names prom to the old master's agent. Its start time keeps an
+// id of another panel database from being taken for this one.
+func PromotionID(prom store.Promotion) string {
+	return fmt.Sprintf("%d-%d", prom.ID, prom.StartedAt.UnixMilli())
+}
+
+// releaseSlack is added when a release's age is compared with a promote's:
+// both are kept in whole seconds. A release at the edge counts.
+const releaseSlack = 5 * time.Second
+
+// ReleasedSince reports whether snap, received at received, shows that root
+// opened the server after prom began. The release's age is read on the
+// agent's clock and the promote's on the panel's, so a skew between the two
+// does not count. A release of unknown time counts.
+func ReleasedSince(snap *proto.HealthSnapshot, received time.Time, prom store.Promotion) bool {
+	switch {
+	case snap == nil || snap.RootRelease == "":
+		return false
+	case snap.RootRelease == PromotionID(prom) || snap.RootReleaseAt == 0 || snap.ClockUnixMS == 0:
+		return true
+	}
+	age := time.Duration(snap.ClockUnixMS/1000-snap.RootReleaseAt) * time.Second
+	return age <= received.Sub(prom.StartedAt)+releaseSlack
+}
 
 // QuarantineReading reads a report of a quarantined server. broken: it shows
 // the role pin master, or MySQL up and not fully read-only. locked: it shows
@@ -41,9 +68,14 @@ const (
 	// textReturnedStatus is P771.
 	textReturnedStatus = "Master lama setelah promote melapor sebagai master atau tidak baca-saja penuh; jangan biarkan " +
 		"aplikasi menulis ke sini"
-	// textReleasedStatus is P772.
-	textReleasedStatus = "Master lama setelah promote, dibuka dengan sengaja oleh root; pastikan aplikasi hanya menulis " +
-		"ke satu server"
+	// textReleasedStatus is P820.
+	textReleasedStatus = "Master lama setelah promote, terbuka: root membukanya dengan sengaja dan panel tidak " +
+		"menguncinya; pastikan aplikasi hanya menulis ke satu server"
+	// textPendingReleasedStatus is P821.
+	textPendingReleasedStatus = "Master lama setelah promote, dibuka root dengan sengaja; karantina yang tertunda tidak " +
+		"dikirim ke sana"
+	// textUnknownStatus is P822.
+	textUnknownStatus = "Master lama setelah promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui"
 	// textOtherPinStatus is P773, before the pinned role and textOtherPinStatusEnd.
 	textOtherPinStatus    = "Master lama setelah promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu "
 	textOtherPinStatusEnd = ", bukan quarantined"
@@ -69,6 +101,28 @@ var (
 		Advice: "Bila server ini tidak boleh ditulis lagi, jalankan di server ini: sudo dbpanel agent set-role " +
 			"quarantined, lalu sudo dbpanel agent set-source dengan alamat dan port master baru",
 	}
+	expReleased = Explanation{
+		// P823.
+		Text: "Server ini master lama dari sebuah promote yang dibuka root dengan sengaja. Panel tidak menguncinya, " +
+			"dan tulisan yang masuk ke sini tidak ada di master baru.",
+		// P824.
+		Advice: "Pastikan aplikasi hanya menulis ke satu server",
+	}
+	expPendingReleased = Explanation{
+		// P825.
+		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Root membukanya dengan sengaja, " +
+			"jadi panel tidak mengirim karantina ke sana.",
+		// P826.
+		Advice: "Bila server ini harus dikunci, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu " +
+			"sudo dbpanel agent set-source dengan alamat dan port master baru",
+	}
+	expUnknown = Explanation{
+		// P827.
+		Text: "Server ini master lama dari sebuah promote. Terakhir terbaca tidak terkunci penuh dan sekarang tidak " +
+			"ada laporan baru, jadi panel tidak tahu apakah server ini terkunci.",
+		// P828.
+		Advice: "Periksa server itu dan agent-nya; jangan anggap server ini terkunci",
+	}
 	// P779.
 	expRebuilding = Explanation{Text: "Server ini master lama yang sedang dibangun ulang; MySQL-nya dibuka sementara " +
 		"untuk memuat data."}
@@ -81,8 +135,14 @@ func ExplainQuarantine(st Status) (Explanation, bool) {
 	switch {
 	case st.Code != StatusQuarantined:
 		return Explanation{}, false
-	case st.Detail == textReturnedStatus || st.Detail == textReleasedStatus:
+	case st.Detail == textReturnedStatus:
 		return expReturned, true
+	case st.Detail == textReleasedStatus:
+		return expReleased, true
+	case st.Detail == textPendingReleasedStatus:
+		return expPendingReleased, true
+	case st.Detail == textUnknownStatus:
+		return expUnknown, true
 	case strings.HasPrefix(st.Detail, textOtherPinStatus):
 		return expOtherPin, true
 	case st.Detail == textRebuildingStatus:
@@ -114,12 +174,25 @@ func (m *Monitor) rebuildRuns(id int64) bool {
 }
 
 // quarantinedStatus is DeriveQuarantined corrected by what the server's
-// report says at now. A quarantine never delivered keeps its own status.
-// The caller holds mu.
+// report says at now. A quarantine never delivered keeps its own status,
+// unless root opened the server. Without a current report a server last
+// read open, or with master_returned open, is not said to be held. The
+// caller holds mu.
 func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fromReport bool) Status {
 	st := DeriveQuarantined(s.quarantinePending)
 	snap := m.reportOf(s, now, fromReport)
-	if s.quarantinePending || snap == nil || s.receivedAt.Before(s.quarantinedAt) {
+	current := snap != nil && !s.receivedAt.Before(s.quarantinedAt)
+	released := current && ReleasedSince(snap, s.receivedAt, s.promotion)
+	if s.quarantinePending {
+		if released {
+			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: textPendingReleasedStatus}
+		}
+		return st
+	}
+	if !current {
+		if m.lastReadOpen(id, s) {
+			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: textUnknownStatus}
+		}
 		return st
 	}
 	broken, locked := QuarantineReading(snap)
@@ -128,7 +201,7 @@ func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fro
 	}
 	switch {
 	case broken && !(snap.PinError == "" && snap.RolePin == store.RoleQuarantined && m.rebuildRuns(id)):
-		if snap.RootRelease != "" {
+		if released {
 			return said(SevCrit, textReleasedStatus)
 		}
 		return said(SevCrit, textReturnedStatus)
@@ -139,6 +212,24 @@ func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fro
 		return said(SevWarn, textOtherPinStatus+snap.RolePin+textOtherPinStatusEnd)
 	}
 	return st
+}
+
+// lastReadOpen: the last report since the send showed the server open, or
+// master_returned is open and no report since showed it locked.
+func (m *Monitor) lastReadOpen(id int64, s *serverState) bool {
+	var last *proto.HealthSnapshot
+	if !s.receivedAt.Before(s.quarantinedAt) {
+		last = s.snap
+	}
+	broken, locked := QuarantineReading(last)
+	if broken || locked {
+		return broken
+	}
+	_, err := m.st.GetOpenAlert(KindMasterReturned, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		m.log.Warn("quarantined status: read open alert", "server_id", id, "err", err)
+	}
+	return err == nil
 }
 
 // returnedTold is how long master_returned stays at least, when no message

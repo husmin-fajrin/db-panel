@@ -363,8 +363,9 @@ func (fa *fakeAgent) allParams(cmd string) []string {
 // fakeAlerts records what the Runner tells the monitor about jobs.
 type fakeAlerts struct {
 	mu     sync.Mutex
-	failed []string // "server job kind step"
-	ended  []string // "server job"
+	st     *store.Store // where OldMasterReturned opens its alert; nil: none
+	failed []string     // "server job kind step"
+	ended  []string     // "server job"
 	// changed holds the servers of ReplicaChanged calls, in order.
 	changed []int64
 	// upgrade holds the servers of AgentNeedsUpgrade calls.
@@ -378,10 +379,15 @@ type fakeAlerts struct {
 	onEnded func(serverID int64, jobID string)
 }
 
-func (a *fakeAlerts) OldMasterReturned(_ int64, msg string) {
+func (a *fakeAlerts) OldMasterReturned(serverID int64, msg string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.returned = append(a.returned, msg)
+	if a.st != nil {
+		// As the Monitor keeps it: one open alert per server.
+		_, _ = a.st.OpenAlert(store.Alert{Kind: monitor.KindMasterReturned, ServerID: serverID, OpenedAt: time.Now(),
+			Message: msg})
+	}
 }
 
 func (a *fakeAlerts) lastReturned() string {

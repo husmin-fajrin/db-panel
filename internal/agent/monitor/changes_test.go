@@ -90,6 +90,7 @@ func TestChanged(t *testing.T) {
 		{name: "restart", cur: func(s *proto.HealthSnapshot) { s.UptimeSec = 5 }, want: true},
 		{name: "quarantine records", cur: func(s *proto.HealthSnapshot) { s.QuarantineRecords = "unreadable" }, want: true},
 		{name: "quarantine promotion", cur: func(s *proto.HealthSnapshot) { s.QuarantinePromotion = "7-1000" }, want: true},
+		{name: "root release time", cur: func(s *proto.HealthSnapshot) { s.RootReleaseAt = 1 }, want: true},
 		{name: "root release", cur: func(s *proto.HealthSnapshot) { s.RootRelease = "unknown" }, want: true},
 	}
 	for _, c := range cases {

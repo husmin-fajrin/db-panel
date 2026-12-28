@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	masterSnap = proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}
 	// backSnap: an old master back as before the promote, from an agent
 	// that records and knows neither a release nor that promote.
 	backSnap   = proto.HealthSnapshot{MySQLOK: true, RolePin: "master", QuarantineRecords: proto.QuarantineRecordsOK}
@@ -29,6 +30,9 @@ func returnedRig(t *testing.T, recorded bool) (*promoteRig, *retryClock) {
 	t.Helper()
 	clk := &retryClock{}
 	g := pendingRig(t, clk)
+	g.e.alerts.st = g.e.st
+	// The new master is seen alive and writable.
+	g.h.answer(g.c.id, &masterSnap)
 	g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true, Recorded: recorded})
 	g.m.attach()
 	g.e.r.OnOnline(g.m.id)
@@ -56,6 +60,7 @@ func pass(e *env) {
 
 // reports sets id's live report on clk.
 func (g *promoteRig) reports(clk *retryClock, id int64, snap proto.HealthSnapshot) {
+	g.h.answer(id, &snap)
 	g.h.set(id, monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: clk.Now(), Snap: &snap})
 }
 
@@ -123,7 +128,7 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 			g, clk := returnedRig(t, c.recorded)
 			e := g.e
 			before := g.sends()
-			g.reports(clk, g.m.id, c.snap(promotionID(g.promotion())))
+			g.reports(clk, g.m.id, c.snap(monitor.PromotionID(g.promotion())))
 			pass(e)
 			pass(e)
 			want := 0
@@ -143,15 +148,15 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 				}
 				return
 			}
-			for _, part := range []string{"db-master", textReturnedWrites, "hapus server itu dari panel"} {
-				if !strings.Contains(msg, part) && !(c.want == send && part == "hapus server itu dari panel") {
+			for _, part := range []string{"db-master", textReturnedWrites, "jangan kunci"} {
+				if !strings.Contains(msg, part) && !(c.want == send && part == "jangan kunci") {
 					t.Fatalf("alert %q lacks %q", msg, part)
 				}
 			}
 			if c.want == send {
 				var p proto.QuarantineParams
 				g.m.params("mysql.quarantine", &p)
-				if !p.Automatic || p.PromotionID != promotionID(g.promotion()) || p.NewMaster.Host != "10.0.0.2" {
+				if !p.Automatic || p.PromotionID != monitor.PromotionID(g.promotion()) || p.NewMaster.Host != "10.0.0.2" {
 					t.Fatalf("sent %+v, want automatic, this promotion, the current master", p)
 				}
 				if !slices.ContainsFunc(e.alerts.returned, func(m string) bool { return strings.Contains(m, textReturnedAuto) }) {
@@ -167,35 +172,131 @@ func TestReturnedOldMasterSentOnlyOnProof(t *testing.T) {
 	}
 }
 
-// TestReturnedRefusedSendKeepsRecordAndBacksOff: a refused automatic send
-// leaves the delivery on record, shows the agent's words and is tried again
-// only after its pause.
-func TestReturnedRefusedSendKeepsRecordAndBacksOff(t *testing.T) {
+// restart drops what the Runner keeps in memory of returned servers.
+func restart(e *env) {
+	e.r.retryMu.Lock()
+	defer e.r.retryMu.Unlock()
+	clear(e.r.again)
+}
+
+// looks reports snap for m and runs the round, several times over hours.
+func (g *promoteRig) looks(clk *retryClock, snap proto.HealthSnapshot) {
+	for range 4 {
+		g.reports(clk, g.m.id, snap)
+		pass(g.e)
+		clk.advance(time.Hour)
+		restart(g.e)
+	}
+}
+
+// endEpisode closes the open alert, as the Monitor does once the server
+// reads locked.
+func (g *promoteRig) endEpisode() {
+	g.e.t.Helper()
+	a, err := g.e.st.GetOpenAlert(monitor.KindMasterReturned, g.m.id)
+	if err != nil {
+		g.e.t.Fatal(err)
+	}
+	if err := g.e.st.CloseAlert(a.ID, time.Now()); err != nil {
+		g.e.t.Fatal(err)
+	}
+}
+
+// TestReturnedNewMasterNotSeenNeverSent: the old master comes back while the
+// new one is not seen alive and writable (the case of an admin restoring the
+// snapshot on purpose): the panel never sends by itself, also after the new
+// master returns and after a restart.
+func TestReturnedNewMasterNotSeenNeverSent(t *testing.T) {
+	for name, newMaster := range map[string]func(g *promoteRig, clk *retryClock){
+		"no report":    func(g *promoteRig, _ *retryClock) { g.h.answer(g.c.id, nil) },
+		"disconnected": func(g *promoteRig, _ *retryClock) { g.offline(g.c) },
+		"read-only": func(g *promoteRig, _ *retryClock) {
+			g.h.answer(g.c.id, &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", ReadOnly: true, SuperReadOnly: true})
+		},
+		"MySQL down": func(g *promoteRig, _ *retryClock) { g.h.answer(g.c.id, &proto.HealthSnapshot{RolePin: "master"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, clk := returnedRig(t, true)
+			before := g.sends()
+			newMaster(g, clk)
+			g.reports(clk, g.m.id, backSnap)
+			pass(g.e)
+			g.c.attach()
+			g.h.answer(g.c.id, &masterSnap)
+			g.looks(clk, backSnap)
+			if n := g.sends() - before; n != 0 {
+				t.Fatalf("sent %d times, want never", n)
+			}
+			msg := g.e.alerts.lastReturned()
+			for _, part := range []string{textReturnedNotAlive[:30], "tidak akan mencobanya", "jangan kunci"} {
+				if !strings.Contains(msg, part) {
+					t.Fatalf("alert %q lacks %q", msg, part)
+				}
+			}
+		})
+	}
+}
+
+// TestReturnedOneAttemptPerEpisode: a refused send is not repeated, the
+// delivery stays on record and the alert shows the agent's words; the next
+// episode, after the alert ended, has its own single attempt.
+func TestReturnedOneAttemptPerEpisode(t *testing.T) {
 	g, clk := returnedRig(t, true)
-	e := g.e
 	record := g.oldMasterRecord()
 	g.m.fail("mysql.quarantine", "server ini sudah dikarantina mengikuti sumber lain")
 	before := g.sends()
-	for i, want := range []int{1, 1, 2, 2, 3} {
-		g.reports(clk, g.m.id, backSnap)
-		pass(e)
-		if n := g.sends() - before; n != want {
-			t.Fatalf("after pass %d: %d sends, want %d", i, n, want)
-		}
-		// Nothing, then past the pause of the last send.
-		if i%2 == 1 {
-			clk.advance(time.Duration(i) * (time.Minute + time.Second))
-		}
+	g.looks(clk, backSnap)
+	if n := g.sends() - before; n != 1 {
+		t.Fatalf("sent %d times, want once", n)
 	}
 	if got := g.oldMasterRecord(); got.State != record.State || got.Detail != record.Detail || got.Refused != record.Refused ||
 		!got.Recorded {
 		t.Fatalf("record = %+v, want unchanged %+v", got, record)
 	}
-	msg := e.alerts.lastReturned()
-	for _, part := range []string{"mengikuti sumber lain", "set-role quarantined", "set-source 10.0.0.2:3306"} {
+	msg := g.e.alerts.lastReturned()
+	for _, part := range []string{"mengikuti sumber lain", "tidak akan mencoba lagi", "set-role quarantined", "set-source 10.0.0.2:3306"} {
 		if !strings.Contains(msg, part) {
 			t.Fatalf("alert %q lacks %q", msg, part)
 		}
+	}
+	g.looks(clk, lockedSnap)
+	g.endEpisode()
+	g.looks(clk, backSnap)
+	if n := g.sends() - before; n != 2 {
+		t.Fatalf("sent %d times after a second episode, want 2", n)
+	}
+}
+
+// TestReturnedOpenedAgainAfterTheOneSend: within one episode a server the
+// panel locked and that opens again is not locked again.
+func TestReturnedOpenedAgainAfterTheOneSend(t *testing.T) {
+	g, clk := returnedRig(t, true)
+	before := g.sends()
+	g.looks(clk, backSnap)
+	if n := g.sends() - before; n != 1 {
+		t.Fatalf("sent %d times, want once", n)
+	}
+	if msg := g.e.alerts.lastReturned(); !strings.Contains(msg, "tidak akan mencoba lagi") || strings.Contains(msg, textReturnedAuto) {
+		t.Fatalf("alert %q", msg)
+	}
+}
+
+// TestReturnedNoAttemptAfterOtherFirstReport: an episode whose first open
+// report is not proof has no automatic send, so that "jangan kunci" stays
+// true.
+func TestReturnedNoAttemptAfterOtherFirstReport(t *testing.T) {
+	g, clk := returnedRig(t, true)
+	before := g.sends()
+	unreadable := backSnap
+	unreadable.QuarantineRecords = proto.QuarantineRecordsUnreadable
+	g.reports(clk, g.m.id, unreadable)
+	pass(g.e)
+	g.looks(clk, backSnap)
+	if n := g.sends() - before; n != 0 {
+		t.Fatalf("sent %d times, want never", n)
+	}
+	if msg := g.e.alerts.lastReturned(); !strings.Contains(msg, "tidak akan menguncinya sendiri") {
+		t.Fatalf("alert %q", msg)
 	}
 }
 
@@ -274,7 +375,7 @@ func TestReturnedDeliveryLearnedFromReport(t *testing.T) {
 	g := pendingRig(t, clk)
 	g.m.attach()
 	snap := lockedSnap
-	snap.QuarantinePromotion = promotionID(g.promotion())
+	snap.QuarantinePromotion = monitor.PromotionID(g.promotion())
 	snap.RootRelease = snap.QuarantinePromotion
 	snap.RolePin, snap.ReadOnly, snap.SuperReadOnly = "master", false, false
 	g.reports(clk, g.m.id, snap)
@@ -306,7 +407,7 @@ func TestRequarantineOldMaster(t *testing.T) {
 	}
 	var p proto.QuarantineParams
 	g.m.params("mysql.quarantine", &p)
-	if p.Automatic || p.PromotionID != promotionID(g.promotion()) || g.sends()-before != 1 {
+	if p.Automatic || p.PromotionID != monitor.PromotionID(g.promotion()) || g.sends()-before != 1 {
 		t.Fatalf("sent %+v (%d)", p, g.sends()-before)
 	}
 
@@ -425,6 +526,134 @@ func TestReturnedAlertOffersCheckOnlyWhereItRuns(t *testing.T) {
 			msg := e.alerts.lastReturned()
 			if !strings.Contains(msg, textReturnedLocked) || strings.Contains(msg, textReturnedCheck) != c.check {
 				t.Fatalf("alert %q; names the check = %v, want %v", msg, !c.check, c.check)
+			}
+		})
+	}
+}
+
+// releasedSnap: opened by root ago before the report.
+func releasedSnap(clk *retryClock, ago time.Duration) proto.HealthSnapshot {
+	s := backSnap
+	s.ClockUnixMS = clk.Now().UnixMilli()
+	s.RootRelease, s.RootReleaseAt = proto.RootReleaseUnknown, clk.Now().Add(-ago).Unix()
+	return s
+}
+
+// TestPendingQuarantineAndRootRelease (I1): the pending round waits for a
+// fresh report and never sends to a server root released since the promote.
+func TestPendingQuarantineAndRootRelease(t *testing.T) {
+	for name, c := range map[string]struct {
+		snap func(clk *retryClock) *proto.HealthSnapshot
+		sent int
+	}{
+		"released since the promote": {func(clk *retryClock) *proto.HealthSnapshot { s := releasedSnap(clk, 0); return &s }, 0},
+		"released before it":         {func(clk *retryClock) *proto.HealthSnapshot { s := releasedSnap(clk, 100*24*time.Hour); return &s }, 1},
+		"not released":               {func(*retryClock) *proto.HealthSnapshot { return &backSnap }, 1},
+		"records unreadable": {func(*retryClock) *proto.HealthSnapshot {
+			s := backSnap
+			s.QuarantineRecords = proto.QuarantineRecordsUnreadable
+			return &s
+		}, 0},
+		"no fresh report": {func(*retryClock) *proto.HealthSnapshot { return nil }, 0},
+		"old agent":       {func(*retryClock) *proto.HealthSnapshot { return &masterSnap }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &retryClock{}
+			g := pendingRig(t, clk)
+			g.h.answer(g.m.id, c.snap(clk))
+			g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true})
+			before := g.sends()
+			g.m.attach()
+			g.e.r.OnOnline(g.m.id)
+			g.e.r.sendPendingQuarantine(g.m.id)
+			if c.sent == 1 {
+				g.e.waitFor("sent", func() bool { return !g.pending() })
+			}
+			time.Sleep(50 * time.Millisecond)
+			if n := g.sends() - before; n != c.sent {
+				t.Fatalf("sent %d times, want %d", n, c.sent)
+			}
+		})
+	}
+}
+
+// TestAcknowledgeOpen (I2): a server root released is acknowledged; the
+// alert ends and returns when the state changes again.
+func TestAcknowledgeOpen(t *testing.T) {
+	g, clk := returnedRig(t, true)
+	e, ctx := g.e, context.Background()
+	open := func() bool {
+		_, err := e.st.GetOpenAlert(monitor.KindMasterReturned, g.m.id)
+		return err == nil
+	}
+	g.reports(clk, g.m.id, backSnap)
+	g.h.answer(g.c.id, nil)
+	pass(e)
+	if err := e.r.AcknowledgeOpen(ctx, g.m.id); !errors.Is(err, ErrNotReleased) || !open() {
+		t.Fatalf("not released: %v, open %v", err, open())
+	}
+	released := releasedSnap(clk, 0)
+	g.reports(clk, g.m.id, released)
+	pass(e)
+	if msg := e.alerts.lastReturned(); !strings.Contains(msg, "Server ini memang dibuka dengan sengaja") {
+		t.Fatalf("alert %q does not name the acknowledgement", msg)
+	}
+	if err := e.r.AcknowledgeOpen(ctx, g.m.id); err != nil || open() {
+		t.Fatalf("acknowledge: %v, open %v", err, open())
+	}
+	n := len(e.alerts.returned)
+	restart(e)
+	g.reports(clk, g.m.id, released)
+	pass(e)
+	if len(e.alerts.returned) != n || open() {
+		t.Fatalf("alert back after the acknowledgement: %q", e.alerts.lastReturned())
+	}
+	// Released again later: a new state.
+	clk.advance(time.Hour)
+	g.reports(clk, g.m.id, releasedSnap(clk, 0))
+	pass(e)
+	if !open() {
+		t.Fatal("no alert after a new release")
+	}
+	if err := e.r.AcknowledgeOpen(ctx, g.m.id); err != nil {
+		t.Fatal(err)
+	}
+	// Locked, then open again with the same record: a new state too.
+	g.reports(clk, g.m.id, lockedSnap)
+	pass(e)
+	g.reports(clk, g.m.id, releasedSnap(clk, 0))
+	pass(e)
+	if !open() {
+		t.Fatal("no alert after locked and open again")
+	}
+}
+
+// TestReturnedExitsNamed (I3): the alert names deleting the server only
+// where the panel would delete it.
+func TestReturnedExitsNamed(t *testing.T) {
+	for name, c := range map[string]struct {
+		local, confirmed bool
+		deletes          bool
+	}{
+		"cutover not confirmed": {false, false, false},
+		"panel host":            {true, true, false},
+		"deletable":             {false, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, clk := returnedRig(t, false)
+			if c.confirmed {
+				if _, err := g.e.r.ConfirmCutover(g.promotion().TopologyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.local {
+				g.e.r.d.LocalServerID = g.m.id
+			}
+			g.reports(clk, g.m.id, backSnap)
+			pass(g.e)
+			msg := g.e.alerts.lastReturned()
+			if got := strings.Contains(msg, "hapus server itu dari panel"); got != c.deletes {
+				t.Fatalf("alert %q names delete = %v, want %v", msg, got, c.deletes)
 			}
 		})
 	}

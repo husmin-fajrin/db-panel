@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,10 +12,11 @@ import (
 
 // The Indonesian texts of the returned old master, letter for letter.
 const (
-	wantReturnedStatus = "Master lama setelah promote melapor sebagai master atau tidak baca-saja penuh; jangan biarkan aplikasi menulis ke sini"
-	wantReleasedStatus = "Master lama setelah promote, dibuka dengan sengaja oleh root; pastikan aplikasi hanya menulis ke satu server"
-	wantOtherPinStatus = "Master lama setelah promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu replica, bukan quarantined"
-	wantRebuildStatus  = "Master lama setelah promote; sedang dibangun ulang sebagai replika"
+	wantReturnedStatus    = "Master lama setelah promote melapor sebagai master atau tidak baca-saja penuh; jangan biarkan aplikasi menulis ke sini"
+	wantOtherPinStatus    = "Master lama setelah promote; MySQL-nya baca-saja, tetapi peran yang dipin di server itu replica, bukan quarantined"
+	wantRebuildStatus     = "Master lama setelah promote; sedang dibangun ulang sebagai replika"
+	wantReleasedStatusNew = "Master lama setelah promote, terbuka: root membukanya dengan sengaja dan panel tidak menguncinya; pastikan aplikasi hanya menulis ke satu server"
+	wantUnknownStatus     = "Master lama setelah promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui"
 )
 
 // TestQuarantinedStatusFollowsReport: the status and explanation of a
@@ -45,7 +47,7 @@ func TestQuarantinedStatusFollowsReport(t *testing.T) {
 		"released": {with(func(s *proto.HealthSnapshot) {
 			s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
 			s.QuarantineRecords, s.RootRelease = "ok", "unknown"
-		}), SevCrit, wantReleasedStatus},
+		}), SevCrit, wantReleasedStatusNew},
 		"pinned replica, read-only": {with(func(s *proto.HealthSnapshot) { s.RolePin = "replica" }), SevWarn, wantOtherPinStatus},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -172,5 +174,123 @@ func TestPendingTextsAllowForRefusal(t *testing.T) {
 		if !strings.Contains(s, "belum terjangkau atau menolak karantina") {
 			t.Errorf("%q", s)
 		}
+	}
+}
+
+// TestReleaseBeforeThePromoteIsNoRelease (I4): a release recorded before the
+// promote, on a server only restored since, is not shown as root's doing.
+func TestReleaseBeforeThePromoteIsNoRelease(t *testing.T) {
+	for name, c := range map[string]struct {
+		age  time.Duration // of the release when reported
+		want string
+	}{
+		"before the promote": {time.Hour, wantReturnedStatus},
+		"since the promote":  {0, wantReleasedStatusNew},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			mID, _, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+			r.clk.Add(time.Minute)
+			ma.setSnap(func(s *proto.HealthSnapshot) {
+				s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
+				s.ClockUnixMS = r.clk.Now().UnixMilli()
+				s.QuarantineRecords, s.RootRelease, s.RootReleaseAt = "ok", "unknown", r.clk.Now().Add(-c.age).Unix()
+			})
+			ma.send()
+			if st := r.view(mID).Status; st.Detail != c.want {
+				t.Fatalf("status = %+v, want %q", st, c.want)
+			}
+		})
+	}
+}
+
+// TestReturnedOpenNeverClaimsHeld (I5): while master_returned is open, a
+// server without a current report is not said to be held read-only.
+func TestReturnedOpenNeverClaimsHeld(t *testing.T) {
+	claims := func(t *testing.T, st Status) {
+		t.Helper()
+		e, ok := ExplainStatus(st.Code, false)
+		if own, has := ExplainQuarantine(st); has {
+			e, ok = own, true
+		}
+		if st.Detail == DeriveQuarantined(false).Detail || (ok && strings.Contains(e.Text, "Panel mengunci")) {
+			t.Fatalf("claims to be held: %+v, %q", st, e.Text)
+		}
+		if st.Detail != wantUnknownStatus {
+			t.Fatalf("status = %+v, want %q", st, wantUnknownStatus)
+		}
+	}
+	setup := func(t *testing.T) (*rig, int64, *fakeAgent) {
+		r := newRig(t)
+		mID, _, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+		ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false })
+		ma.send()
+		r.m.OldMasterReturned(mID, "x")
+		return r, mID, ma
+	}
+	t.Run("agent gone", func(t *testing.T) {
+		r, mID, ma := setup(t)
+		ma.detach()
+		r.clk.Add(10 * time.Minute)
+		r.m.tick()
+		claims(t, r.view(mID).Status)
+	})
+	t.Run("panel restarted", func(t *testing.T) {
+		r, mID, ma := setup(t)
+		ma.detach()
+		r.m = New(Deps{Store: r.st, Hub: r.hub, Publish: r.publish, Now: r.clk.Now})
+		r.m.tick()
+		claims(t, r.view(mID).Status)
+	})
+}
+
+// TestReportOlderThanTheSendIgnored: a report received before the quarantine
+// was sent says nothing of the server after it.
+func TestReportOlderThanTheSendIgnored(t *testing.T) {
+	r := newRig(t)
+	mID, pid, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false })
+	ma.send()
+	if st := r.view(mID).Status; st.Detail != wantReturnedStatus {
+		t.Fatalf("writable = %+v", st)
+	}
+	r.clk.Add(time.Second)
+	p, err := r.st.GetPromotion(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReplicasJSON = `[{"server_id":` + strconv.FormatInt(mID, 10) + `,"role":"old_master","state":"quarantined","tried_at":"` +
+		r.clk.Now().UTC().Format(time.RFC3339Nano) + `"}]`
+	if err := r.st.UpdatePromotion(p); err != nil {
+		t.Fatal(err)
+	}
+	r.m.tick()
+	if st := r.view(mID).Status; st.Detail != DeriveQuarantined(false).Detail {
+		t.Fatalf("after the send, the old report = %+v", st)
+	}
+}
+
+// TestPendingQuarantineRootReleased: a pending quarantine the panel holds
+// back because root opened the server says so.
+func TestPendingQuarantineRootReleased(t *testing.T) {
+	r := newRig(t)
+	mID, pid, ma := r.quarantined(quarSnap(&proto.StartLockState{Present: true, Locked: true}))
+	p, err := r.st.GetPromotion(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReplicasJSON = `[{"server_id":` + strconv.FormatInt(mID, 10) + `,"role":"old_master","state":"quarantine_pending"}]`
+	if err := r.st.UpdatePromotion(p); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Add(time.Minute)
+	ma.setSnap(func(s *proto.HealthSnapshot) {
+		s.RolePin, s.ReadOnly, s.SuperReadOnly = "master", false, false
+		s.QuarantineRecords, s.RootRelease = "ok", "unknown"
+	})
+	ma.send()
+	r.m.tick()
+	if st := r.view(mID).Status; st.Severity != SevCrit || !strings.Contains(st.Detail, "tidak dikirim") {
+		t.Fatalf("status = %+v", st)
 	}
 }

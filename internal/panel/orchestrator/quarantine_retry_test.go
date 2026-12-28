@@ -50,7 +50,10 @@ func pendingRig(t *testing.T, clk *retryClock) *promoteRig {
 	e := g.e
 	if clk != nil {
 		e.r.now = clk.Now
+		g.h.clock = clk.Now
 	}
+	// The old master's agent: one that says nothing of the records.
+	g.h.answer(g.m.id, &proto.HealthSnapshot{RolePin: "master"})
 	g.offline(g.m)
 	g.offline(g.d)
 	for _, fa := range []*fakeAgent{g.c, g.b} {

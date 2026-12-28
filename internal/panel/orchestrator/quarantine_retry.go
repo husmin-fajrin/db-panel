@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -125,8 +126,11 @@ func (r *Runner) pendingQuarantine(serverID int64) (send func(ctx context.Contex
 func (r *Runner) sendPendingQuarantine(serverID int64) bool {
 	unlock := r.lockTarget(serverID)
 	defer unlock()
+	// A report asked for now: it says whether the server's agent already has
+	// this quarantine, and whether root opened the server since the promote.
+	v, fresh := r.freshReport(serverID)
 	send, ok := r.pendingQuarantine(serverID)
-	if !ok {
+	if !ok || !fresh || r.holdsForRelease(serverID, v) {
 		return false
 	}
 	// The quarantine goes out as it always did, with no question. When the
@@ -143,6 +147,38 @@ func (r *Runner) sendPendingQuarantine(serverID int64) bool {
 		r.log.Warn("pending quarantine failed", "server_id", serverID, "err", logErr(err))
 	}
 	return true
+}
+
+// freshReport asks serverID's agent for a report and returns it; false when
+// none came.
+func (r *Runner) freshReport(serverID int64) (monitor.View, bool) {
+	if r.d.Health == nil {
+		return monitor.View{}, false
+	}
+	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
+	defer cancel()
+	asked := r.now()
+	if err := r.d.Health.CheckNow(ctx, serverID); err != nil {
+		r.log.Debug("pending quarantine waits for a report", "server_id", serverID, "err", logErr(err))
+		return monitor.View{}, false
+	}
+	v, live := r.liveView(serverID)
+	return v, live && (v.ArrivedAt.IsZero() || !v.ArrivedAt.Before(asked))
+}
+
+// holdsForRelease reports whether the report v keeps the pending quarantine
+// back: root opened the server since its promote, or the agent cannot say.
+// An agent that knows nothing of the records holds nothing back.
+func (r *Runner) holdsForRelease(serverID int64, v monitor.View) bool {
+	if v.Snap.QuarantineRecords == "" {
+		return false
+	}
+	prom, err := r.d.Store.PromotionByOldMaster(serverID)
+	if err != nil {
+		return true
+	}
+	return v.Snap.QuarantineRecords != proto.QuarantineRecordsOK ||
+		monitor.ReleasedSince(v.Snap, v.ReceivedAt, prom)
 }
 
 // quarantineDue is the round's schedule of one server: the next send is

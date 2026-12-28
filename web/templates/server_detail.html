@@ -420,7 +420,13 @@
 {{/* Kotak "Master lama" server yang dikarantina setelah promote (spec
      5.4; design spec 5.6: kartu bertepi warning). Data: serverDetailPage
      dengan OldMaster terisi. */}}
-{{define "old-master-requarantine"}}{{$s := .Server}}{{with .OldMaster}}{{if .Requarantine}}
+{{define "old-master-requarantine"}}{{$s := .Server}}{{with .OldMaster}}{{if .OpenByRoot}}
+<div role="status" class="banner banner-warning mb-0">{{template "banner-icon" "warning"}}<p class="flex-1">Server ini terbuka dan tidak dikunci panel: root membukanya dengan sengaja. Tulisan yang masuk ke sini tidak ada di master baru.</p></div>
+{{end}}{{if .Acknowledge}}
+<div class="flex flex-col items-start gap-2">
+  <form method="post" action="/servers/{{$s.ID}}/ack-open"><button type="submit" class="btn btn-sm" data-confirm-action="ack-open" data-confirm-kind="server" data-confirm-id="{{$s.ID}}" data-confirm-light="1" data-confirm-text="Tutup peringatan untuk {{$s.Name}}? Server ini tetap terbuka dan tidak dikunci panel; pastikan aplikasi hanya menulis ke satu server. Peringatan muncul lagi bila keadaannya berubah.">Server ini memang dibuka dengan sengaja</button></form>
+</div>
+{{end}}{{if .Requarantine}}
 <div class="flex flex-col items-start gap-2">
   {{if .RootReleased}}<p class="text-sm">Agent mencatat server ini dibuka dengan sengaja oleh root. Memasang karantina lagi akan menguncinya.</p>{{end}}
   <form method="post" action="/servers/{{$s.ID}}/requarantine"><button type="submit" class="btn btn-sm btn-warning" data-confirm-action="requarantine" data-confirm-danger="1" data-confirm-kind="server" data-confirm-id="{{$s.ID}}" data-confirm-name="{{$s.Name}}" data-confirm-text="Pasang karantina lagi di {{$s.Name}}: MySQL-nya dibuat baca-saja dan dipasang kunci start, sehingga aplikasi tidak bisa lagi menulis ke server ini. Tekan hanya bila aplikasi memang memakai master baru. Tulisan yang sempat masuk tidak ikut pindah.">Pasang karantina lagi</button></form>
@@ -434,6 +440,8 @@
       <span class="text-warning-text mt-0.5">{{template "icon" "warning"}}</span>
       {{if .QuarantinePending}}
       <h2 class="min-w-0 flex-1">Master lama (belum dikarantina; promote {{if .Planned}}terencana{{else}}darurat{{end}} ke {{or .NewMaster.Name "master baru"}} pada <span class="mono">{{fmtDateTime (or .Promotion.FinishedAt .Promotion.StartedAt)}}</span>)</h2>
+      {{else if .NotHeld}}
+      <h2 class="min-w-0 flex-1">Master lama ({{if .OpenByRoot}}terbuka, tidak dikunci panel{{else}}karantina pernah dipasang{{end}}; promote {{if .Planned}}terencana{{else}}darurat{{end}} ke {{or .NewMaster.Name "master baru"}} pada <span class="mono">{{fmtDateTime (or .Promotion.FinishedAt .Promotion.StartedAt)}}</span>)</h2>
       {{else}}
       <h2 class="min-w-0 flex-1">Master lama (dikarantina sejak <span class="mono">{{fmtDateTime (or .Promotion.FinishedAt .Promotion.StartedAt)}}</span>, promote {{if .Planned}}terencana{{else}}darurat{{end}} ke {{or .NewMaster.Name "master baru"}})</h2>
       {{end}}

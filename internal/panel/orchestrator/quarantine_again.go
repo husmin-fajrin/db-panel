@@ -18,10 +18,8 @@ import (
 // machine restored from a copy taken before the promote, or root opening it
 // on purpose. The panel always says so (master_returned) and offers "Pasang
 // karantina lagi" (RequarantineOldMaster). It sends the quarantine by itself
-// only on proof of the first cause (provenBack): the delivery was recorded
-// by the agent, and the agent now reports it records, knows neither a root
-// release nor that promotion, and is pinned master. Everything else, and
-// every doubt, is the alert and the button.
+// at most once per opening of that alert (autoRequarantine). Everything else,
+// and every doubt, is the alert and the button.
 //
 // The delivery on record is never changed here: a refused re-send does not
 // make a delivered quarantine pending.
@@ -38,6 +36,10 @@ var (
 	// ErrRequarantineNotApplicable refuses the button for any other server.
 	ErrRequarantineNotApplicable = errors.New("Karantina tidak bisa dipasang lagi: server ini bukan master lama yang " +
 		"karantinanya pernah terpasang, atau tidak ada master lain di topologinya.") // P800
+	// ErrNotReleased refuses the acknowledgement of a server whose agent does
+	// not report now that root opened it.
+	ErrNotReleased = errors.New("Peringatan tidak ditutup: agent server itu sekarang tidak melaporkan bahwa server " +
+		"ini terbuka karena dibuka root sesudah promote.") // P810
 )
 
 // The parts of master_returned. %s as noted.
@@ -59,17 +61,38 @@ const (
 	textReturnedOtherRole = `Tombol "Pasang karantina lagi" tidak bisa dipakai karena peran yang dipin di server itu %s. ` +
 		"Bila server itu harus dikunci, jalankan di server itu: sudo dbpanel agent set-role quarantined, lalu sudo " +
 		"dbpanel agent set-source %s."
-	// textReturnedKeepOpen is P785; the new master.
-	textReturnedKeepOpen = "Bila justru server itu yang dipakai aplikasi, jangan kunci; sesudah aplikasi tidak lagi " +
+	// textReturnedKeepDelete is P785, only where the panel would delete the
+	// server; the new master.
+	textReturnedKeepDelete = "Bila justru server itu yang dipakai aplikasi, jangan kunci; sesudah aplikasi tidak lagi " +
 		"menulis ke %s, hapus server itu dari panel."
+	// textReturnedKeepReleased is P811.
+	textReturnedKeepReleased = "Bila server itu memang sengaja dibuka, jangan kunci; tekan \"Server ini memang dibuka " +
+		"dengan sengaja\" di halaman server itu untuk menutup peringatan ini."
+	// textReturnedKeepStay is P812.
+	textReturnedKeepStay = "Bila justru server itu yang dipakai aplikasi, jangan kunci; biarkan terbuka. Peringatan " +
+		"ini tetap terbuka selama server itu terbuka."
 	// textReturnedPinsUnreadable is P786.
 	textReturnedPinsUnreadable = "Pin peran di server itu tidak bisa dibaca, jadi karantina tidak bisa dikirim ke sana. " +
 		"Putuskan aplikasi dari server itu bila aplikasi tidak boleh menulis ke sana."
-	// textReturnedAutoFailed is P787; the agent's or the panel's error, the
+	// textReturnedNoAuto is P813.
+	textReturnedNoAuto = "Panel tidak akan menguncinya sendiri selama peringatan ini terbuka."
+	// textReturnedNotAlive is P814.
+	textReturnedNotAlive = "Panel tidak menguncinya sendiri karena saat server itu terbaca terbuka, master baru tidak " +
+		"terbaca hidup dan bisa ditulis, dan panel tidak akan mencobanya sendiri lagi."
+	// textReturnedBusy is P815.
+	textReturnedBusy = "Panel tidak menguncinya sendiri karena saat itu masih ada pekerjaan atau promote yang " +
+		"berjalan, dan panel tidak akan mencobanya sendiri lagi."
+	// textReturnedUnknown is P816.
+	textReturnedUnknown = "Panel sudah satu kali mencoba memasang karantina sendiri dan hasilnya tidak diketahui; " +
+		"panel tidak akan mencoba lagi."
+	// textReturnedAutoFailed is P817; the agent's or the panel's error, the
 	// new master.
-	textReturnedAutoFailed = "Panel sudah mencoba memasang karantina lagi sendiri tetapi belum berhasil, dan mencobanya " +
-		"lagi berkala: %s. Bila karantina terus ditolak dan server itu harus dikunci, jalankan di sana: sudo dbpanel " +
-		"agent set-role quarantined, lalu sudo dbpanel agent set-source %s."
+	textReturnedAutoFailed = "Panel sudah satu kali mencoba memasang karantina sendiri dan gagal: %s. Panel tidak akan " +
+		"mencoba lagi. Bila karantina terus ditolak dan server itu harus dikunci, jalankan di sana: sudo dbpanel agent " +
+		"set-role quarantined, lalu sudo dbpanel agent set-source %s."
+	// textReturnedAgain is P818.
+	textReturnedAgain = "Panel sudah satu kali memasang karantina sendiri, tetapi server itu terbaca terbuka lagi; " +
+		"panel tidak akan mencoba lagi."
 	// textReturnedLocked is P788.
 	textReturnedLocked = "Sekarang server itu terbaca baca-saja penuh lagi."
 	// textReturnedAuto is P789.
@@ -77,25 +100,27 @@ const (
 		"keadaan sebelum promote."
 	// textReturnedCheck is P792, only where the panel offers the check.
 	textReturnedCheck = `Jalankan "Periksa data tertinggal" di halaman server itu.`
+	// textAckReason is P819, the close reason of master_returned.
+	textAckReason = "diakui: server itu memang dibuka dengan sengaja"
 )
 
-// againState is what the panel keeps of one returned server: the next
-// automatic send is not before next; wait grows while sends follow each
-// other. locked: a send of the panel's own succeeded (auto) since the last
-// return. It is kept in memory: after a restart the panel says less.
-type againState struct {
-	next, sent time.Time
-	wait       time.Duration
-	inflight   bool
-	auto       bool
-	failed     string // why the last automatic send failed
-}
+// autoRequarantineEnabled: the panel may send a quarantine by itself, once
+// per opening of master_returned. false removes that send; the alert and the
+// button stay.
+const autoRequarantineEnabled = true
 
-// promotionID names prom to the agent. Its start time keeps an id of
-// another panel database from being taken for this one.
-func promotionID(prom store.Promotion) string {
-	return fmt.Sprintf("%d-%d", prom.ID, prom.StartedAt.UnixMilli())
-}
+// PromotionServer.AutoOutcome.
+const (
+	autoNone    = "none"      // the first open report was no proof
+	autoBusy    = "busy"      // a job, a promote or a delete stood in the way
+	autoUnseen  = "not_alive" // the new master was not seen alive and writable
+	autoTried   = "tried"     // sent; no outcome on record
+	autoFailed  = "failed"
+	autoApplied = "locked"
+)
+
+// againState is what the panel keeps in memory of one returned server.
+type againState struct{ inflight bool }
 
 // noteRecorded records that the agent has the old master's quarantine of
 // promID on record.
@@ -110,7 +135,8 @@ func (r *Runner) noteRecorded(promID, serverID int64) {
 // report names its promotion, and reports whether it did.
 func (r *Runner) learnDelivery(serverID int64, prom store.Promotion) bool {
 	v, live := r.liveView(serverID)
-	if !live || v.Snap.QuarantineRecords != proto.QuarantineRecordsOK || v.Snap.QuarantinePromotion != promotionID(prom) {
+	if !live || v.Snap.QuarantineRecords != proto.QuarantineRecordsOK ||
+		v.Snap.QuarantinePromotion != monitor.PromotionID(prom) {
 		return false
 	}
 	r.markQuarantine(prom.ID, serverID, false, "", nil, false, true)
@@ -118,11 +144,13 @@ func (r *Runner) learnDelivery(serverID int64, prom store.Promotion) bool {
 	return true
 }
 
-// provenBack reports whether snap proves that the machine went back to
-// before the promote, so that root opened nothing.
-func provenBack(snap *proto.HealthSnapshot, rec PromotionServer, id string) bool {
+// provenBack reports whether the report v proves that the machine went back
+// to before prom, so that root opened nothing.
+func provenBack(v monitor.View, rec PromotionServer, prom store.Promotion) bool {
+	snap := v.Snap
 	return rec.State == QuarantineStateDone && rec.Recorded && snap.PinError == "" && snap.RolePin == store.RoleMaster &&
-		snap.QuarantineRecords == proto.QuarantineRecordsOK && snap.RootRelease == "" && snap.QuarantinePromotion != id
+		snap.QuarantineRecords == proto.QuarantineRecordsOK && !monitor.ReleasedSince(snap, v.ReceivedAt, prom) &&
+		snap.QuarantinePromotion != monitor.PromotionID(prom)
 }
 
 // rebuildLoads: a rebuild or resync of serverID is queued or running, which
@@ -160,12 +188,20 @@ func (r *Runner) markDeleting(serverID int64) (unmark func()) {
 	}
 }
 
-func (r *Runner) returnedOpen(serverID int64) bool {
-	_, err := r.d.Store.GetOpenAlert(monitor.KindMasterReturned, serverID)
+func (r *Runner) returnedAlert(serverID int64) (store.Alert, bool) {
+	a, err := r.d.Store.GetOpenAlert(monitor.KindMasterReturned, serverID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		r.log.Warn("read open alert", "server_id", serverID, "kind", monitor.KindMasterReturned, "err", err)
 	}
-	return err == nil
+	return a, err == nil
+}
+
+// episodeKey names one opening of an alert.
+func episodeKey(a store.Alert) string { return fmt.Sprintf("%d.%d", a.ID, a.Episode) }
+
+// releaseKey names the root release a report shows.
+func releaseKey(snap *proto.HealthSnapshot) string {
+	return fmt.Sprintf("%s@%d", snap.RootRelease, snap.RootReleaseAt)
 }
 
 // againOf is the state of serverID, made when missing. The caller holds
@@ -179,27 +215,72 @@ func (r *Runner) againOf(serverID int64) *againState {
 	return d
 }
 
-// tellReturned opens or rewrites master_returned for serverID as snap, its
-// report, reads now.
-func (r *Runner) tellReturned(serverID int64, prom store.Promotion, snap *proto.HealthSnapshot, locked bool) {
+// deleteOffered reports whether the panel would delete the quarantined serverID:
+// not its own host, and applications no longer write there (deletableLocked).
+func (r *Runner) deleteOffered(serverID int64) bool {
+	topo, err := r.d.Store.GetTopologyByOldMaster(serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	return err == nil && !topo.CutoverPending && (r.d.LocalServerID == 0 || serverID != r.d.LocalServerID)
+}
+
+// tellReturned opens or rewrites master_returned for serverID as v, its
+// report, reads now. Nothing tells the operator to leave the server open
+// ("jangan kunci") before the panel has decided, for this opening of the
+// alert, about its own send.
+func (r *Runner) tellReturned(serverID int64, prom store.Promotion, v monitor.View, locked bool) {
 	alerts, ok := r.d.Alerts.(interface{ OldMasterReturned(int64, string) })
 	if !ok {
 		return
 	}
-	r.retryMu.Lock()
-	d := *r.againOf(serverID)
-	r.retryMu.Unlock()
+	var rec PromotionServer
+	if p, err := r.d.Store.PromotionByOldMaster(serverID); err == nil {
+		rec, _ = OldMasterRecord(p)
+	}
+	a, open := r.returnedAlert(serverID)
+	decided := open && rec.AutoEpisode == episodeKey(a)
 	master, address := "master baru", "<host:port master baru>"
 	if topo, err := r.d.Store.GetTopology(prom.TopologyID); err == nil && topo.MasterServerID != 0 &&
 		topo.MasterServerID != serverID {
 		master = r.nameOf(topo.MasterServerID)
 		address = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
 	}
+	snap := v.Snap
+	released := monitor.ReleasedSince(snap, v.ReceivedAt, prom)
 	parts := []string{fmt.Sprintf(textReturnedHead, r.nameOf(serverID)), textReturnedWrites}
+	// What the panel does by itself, and how to leave the server open.
+	rest := func() {
+		if !decided {
+			return
+		}
+		switch rec.AutoOutcome {
+		case autoBusy:
+			parts = append(parts, textReturnedBusy)
+		case autoUnseen:
+			parts = append(parts, textReturnedNotAlive)
+		case autoTried:
+			parts = append(parts, textReturnedUnknown)
+		case autoFailed:
+			parts = append(parts, fmt.Sprintf(textReturnedAutoFailed, rec.AutoError, address))
+		case autoApplied:
+			parts = append(parts, textReturnedAgain)
+		default:
+			parts = append(parts, textReturnedNoAuto)
+		}
+		switch {
+		case released:
+			parts = append(parts, textReturnedKeepReleased)
+		case r.deleteOffered(serverID):
+			parts = append(parts, fmt.Sprintf(textReturnedKeepDelete, master))
+		default:
+			parts = append(parts, textReturnedKeepStay)
+		}
+	}
 	switch {
 	case locked:
 		parts = append(parts, textReturnedLocked)
-		if d.auto {
+		if decided && rec.AutoOutcome == autoApplied {
 			parts = append(parts, textReturnedAuto)
 		}
 		if _, err := r.d.Store.GetTopologyByOldMaster(serverID); err == nil {
@@ -208,19 +289,17 @@ func (r *Runner) tellReturned(serverID int64, prom store.Promotion, snap *proto.
 			}
 		}
 	case snap.PinError != "":
-		parts = append(parts, textReturnedPinsUnreadable, fmt.Sprintf(textReturnedKeepOpen, master))
+		parts = append(parts, textReturnedPinsUnreadable)
+		rest()
 	case snap.RolePin == store.RoleReplica || snap.RolePin == store.RoleUnassigned:
-		parts = append(parts, fmt.Sprintf(textReturnedOtherRole, snap.RolePin, address),
-			fmt.Sprintf(textReturnedKeepOpen, master))
+		parts = append(parts, fmt.Sprintf(textReturnedOtherRole, snap.RolePin, address))
+		rest()
 	default:
-		if snap.RootRelease != "" {
+		if released {
 			parts = append(parts, textReturnedReleased)
 		}
 		parts = append(parts, textReturnedButton)
-		if d.failed != "" && snap.RootRelease == "" {
-			parts = append(parts, fmt.Sprintf(textReturnedAutoFailed, d.failed, address))
-		}
-		parts = append(parts, fmt.Sprintf(textReturnedKeepOpen, master))
+		rest()
 	}
 	alerts.OldMasterReturned(serverID, strings.Join(parts, " "))
 }
@@ -235,8 +314,15 @@ func (r *Runner) lookAtQuarantined(serverID int64, prom store.Promotion) {
 	}
 	broken, locked := monitor.QuarantineReading(v.Snap)
 	if locked {
-		if r.returnedOpen(serverID) {
-			r.tellReturned(serverID, prom, v.Snap, true)
+		// An acknowledged release is over once the server reads locked.
+		if rec, ok := OldMasterRecord(prom); ok && rec.Acked != "" {
+			r.editPromotionServer(prom.ID, serverID, func(old PromotionServer) PromotionServer {
+				old.Acked = ""
+				return old
+			})
+		}
+		if _, open := r.returnedAlert(serverID); open {
+			r.tellReturned(serverID, prom, v, true)
 		}
 		return
 	}
@@ -267,71 +353,160 @@ func (r *Runner) lookAtQuarantined(serverID int64, prom store.Promotion) {
 	}()
 }
 
-// actOnReturned asks serverID for a report under its target lock, raises the
-// alert when it shows the server open, and sends the quarantine when it is
-// proof and its pause is over: at once the first time, then 60 s doubling to
-// 5 minutes, starting over after a quiet 10 minutes.
-func (r *Runner) actOnReturned(serverID int64) {
-	unlock := r.lockTarget(serverID)
-	defer unlock()
+// returnedNow reads the store and a fresh report of the quarantined
+// serverID whose delivery is on record; false when any of it is missing.
+// The caller holds lockTarget(serverID).
+func (r *Runner) returnedNow(ctx context.Context, serverID int64) (store.Promotion, PromotionServer, monitor.View, bool) {
+	var (
+		prom store.Promotion
+		rec  PromotionServer
+		v    monitor.View
+	)
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil || srv.Role != store.RoleQuarantined || r.d.Health == nil {
-		return
+		return prom, rec, v, false
 	}
-	prom, err := r.d.Store.PromotionByOldMaster(serverID)
-	if err != nil {
-		return
+	if prom, err = r.d.Store.PromotionByOldMaster(serverID); err != nil {
+		return prom, rec, v, false
 	}
 	rec, ok := OldMasterRecord(prom)
 	if !ok || rec.State != QuarantineStateDone {
-		return
+		return prom, rec, v, false
 	}
-	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
-	defer cancel()
 	asked := r.now()
 	if err := r.d.Health.CheckNow(ctx, serverID); err != nil {
 		r.log.Debug("quarantined server not read", "server_id", serverID, "err", logErr(err))
-		return
+		return prom, rec, v, false
 	}
 	v, live := r.liveView(serverID)
-	if !live || (!v.ArrivedAt.IsZero() && v.ArrivedAt.Before(asked)) {
+	return prom, rec, v, live && (v.ArrivedAt.IsZero() || !v.ArrivedAt.Before(asked))
+}
+
+// actOnReturned asks serverID for a report under its target lock, raises the
+// alert when it shows the server open and not acknowledged, and at the first
+// such report of the alert's opening decides about the panel's own send.
+func (r *Runner) actOnReturned(serverID int64) {
+	unlock := r.lockTarget(serverID)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
+	defer cancel()
+	prom, rec, v, ok := r.returnedNow(ctx, serverID)
+	if !ok {
 		return
 	}
-	if broken, _ := monitor.QuarantineReading(v.Snap); !broken {
+	if broken, _ := monitor.QuarantineReading(v.Snap); !broken ||
+		(rec.Acked != "" && rec.Acked == releaseKey(v.Snap)) {
 		return
 	}
 	// Said first: the alert stands whatever a send does.
-	r.retryMu.Lock()
-	d := r.againOf(serverID)
-	d.auto = false
-	due := !r.now().Before(d.next)
-	r.retryMu.Unlock()
-	r.tellReturned(serverID, prom, v.Snap, false)
-	if !due || !provenBack(v.Snap, rec, promotionID(prom)) || r.held(serverID, prom.TopologyID, true) {
+	r.tellReturned(serverID, prom, v, false)
+	a, open := r.returnedAlert(serverID)
+	if !open || rec.AutoEpisode == episodeKey(a) {
 		return
 	}
-	r.log.Warn("old master went back to before its promote; quarantine sent again", "server_id", serverID)
-	res, err := r.requarantine(ctx, serverID, prom, true)
-	failed := ""
-	if err != nil {
-		failed = truncate(r.agentErrText(err), maxLogLine)
-		r.log.Warn("quarantine not put again", "server_id", serverID, "err", logErr(err))
-	}
-	now := r.now()
-	r.retryMu.Lock()
-	if now.Sub(d.sent) > 2*quarantineRetryMax {
-		d.wait = 0
-	}
-	d.wait = min(max(2*d.wait, quarantineRetryMin), quarantineRetryMax)
-	d.sent, d.next, d.failed, d.auto = now, now.Add(d.wait), failed, err == nil
-	r.retryMu.Unlock()
+	res, sent := r.autoRequarantine(ctx, serverID, prom, rec, v, episodeKey(a))
 	// The report still reads as before the send: a send that applied is
 	// worded by the next look, from the next report.
-	if err == nil && res.Applied {
-		r.tellReturned(serverID, prom, v.Snap, true)
-	} else if err != nil {
-		r.tellReturned(serverID, prom, v.Snap, false)
+	r.tellReturned(serverID, prom, v, sent && res.Applied)
+}
+
+// autoRequarantine is the one place the panel sends a quarantine by itself.
+// It decides once for the opening episode of master_returned and puts the
+// decision on record before anything is sent, so that neither a later report
+// nor a restart sends again. It sends only on proof that the machine went
+// back to before the promote (provenBack), while nothing else works on the
+// server and the current new master is seen alive and writable. The caller
+// holds lockTarget(serverID).
+func (r *Runner) autoRequarantine(ctx context.Context, serverID int64, prom store.Promotion, rec PromotionServer,
+	v monitor.View, episode string) (proto.QuarantineResult, bool) {
+	var res proto.QuarantineResult
+	note := func(outcome, why string) bool {
+		r.editPromotionServer(prom.ID, serverID, func(old PromotionServer) PromotionServer {
+			old.AutoEpisode, old.AutoOutcome, old.AutoError = episode, outcome, why
+			return old
+		})
+		p, err := r.d.Store.PromotionByOldMaster(serverID)
+		got, ok := OldMasterRecord(p)
+		return err == nil && ok && got.AutoEpisode == episode && got.AutoOutcome == outcome
 	}
+	switch {
+	case !autoRequarantineEnabled || !provenBack(v, rec, prom):
+		note(autoNone, "")
+	case r.held(serverID, prom.TopologyID, true):
+		note(autoBusy, "")
+	case !r.newMasterAlive(ctx, serverID, prom):
+		note(autoUnseen, "")
+	case note(autoTried, ""):
+		r.log.Warn("old master went back to before its promote; quarantine sent again", "server_id", serverID)
+		res, err := r.requarantine(ctx, serverID, prom, true)
+		if err != nil {
+			r.log.Warn("quarantine not put again", "server_id", serverID, "err", logErr(err))
+			note(autoFailed, truncate(r.agentErrText(err), maxLogLine))
+		} else if res.Applied {
+			note(autoApplied, "")
+		}
+		return res, err == nil
+	}
+	return res, false
+}
+
+// newMasterAlive reports whether the current master of prom's topology is
+// seen now as a master applications can write to: connected, and saying so
+// in a report no older than the rate limit of CheckNow.
+func (r *Runner) newMasterAlive(ctx context.Context, serverID int64, prom store.Promotion) bool {
+	topo, err := r.d.Store.GetTopology(prom.TopologyID)
+	if err != nil || topo.MasterServerID == 0 || topo.MasterServerID == serverID {
+		return false
+	}
+	asked := r.now()
+	if err := r.d.Health.CheckNow(ctx, topo.MasterServerID); errors.Is(err, monitor.ErrCheckTooSoon) {
+		asked = asked.Add(-checkNowSpacing)
+	} else if err != nil {
+		return false
+	}
+	v, live := r.liveView(topo.MasterServerID)
+	return live && !v.ArrivedAt.Before(asked) && v.Snap.PinError == "" && v.Snap.RolePin == store.RoleMaster &&
+		v.Snap.MySQLOK && !v.Snap.ReadOnly && !v.Snap.SuperReadOnly
+}
+
+// checkNowSpacing is how often the Monitor takes a CheckNow of one server.
+const checkNowSpacing = 10 * time.Second
+
+// AcknowledgeOpen is the button "Server ini memang dibuka dengan sengaja":
+// master_returned ends for the root release the server's agent reports now,
+// and returns when that changes. Nothing is sent to the server.
+func (r *Runner) AcknowledgeOpen(ctx context.Context, serverID int64) error {
+	unlock := r.lockTarget(serverID)
+	defer unlock()
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	prom, _, v, ok := r.returnedNow(cctx, serverID)
+	if !ok {
+		// The page was built from the report held; CheckNow is rate limited.
+		p, err := r.d.Store.PromotionByOldMaster(serverID)
+		if err != nil {
+			return ErrNotReleased
+		}
+		rec, found := OldMasterRecord(p)
+		held, live := r.liveView(serverID)
+		if !found || rec.State != QuarantineStateDone || !live {
+			return ErrNotReleased
+		}
+		prom, v = p, held
+	}
+	if broken, _ := monitor.QuarantineReading(v.Snap); !broken || !monitor.ReleasedSince(v.Snap, v.ReceivedAt, prom) {
+		return ErrNotReleased
+	}
+	r.editPromotionServer(prom.ID, serverID, func(old PromotionServer) PromotionServer {
+		old.Acked = releaseKey(v.Snap)
+		return old
+	})
+	if a, open := r.returnedAlert(serverID); open {
+		if err := r.d.Store.CloseAlertWithReason(a.ID, r.now(), textAckReason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // requarantine sends serverID the quarantine of prom again, under its
@@ -357,7 +532,8 @@ func (r *Runner) requarantine(ctx context.Context, serverID int64, prom store.Pr
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	err = r.promoteCmdErr(serverID, r.d.Hub.Call(cctx, serverID, "mysql.quarantine",
-		proto.QuarantineParams{NewMaster: cred, PromotionID: promotionID(prom), Automatic: automatic}, &res))
+		proto.QuarantineParams{NewMaster: cred, PromotionID: monitor.PromotionID(prom), Automatic: automatic,
+			PromotedAgoSec: int64(r.now().Sub(prom.StartedAt) / time.Second)}, &res))
 	if err == nil && res.Recorded {
 		r.noteRecorded(prom.ID, serverID)
 	}

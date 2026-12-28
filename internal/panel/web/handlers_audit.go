@@ -122,6 +122,7 @@ var auditActionLabels = map[string]string{
 	"https_cert_names":        "Ubah nama sertifikat panel",
 	"leftover_check":          "Periksa data tertinggal",
 	"old_master_requarantine": "Pasang karantina lagi",
+	"old_master_ack_open":     "Akui server terbuka",
 	"salvage":                 "Amankan data tertinggal",
 	"cancel_rebuild_attempt":  "Batalkan percobaan bangun ulang",
 	"salvage_download":        "Unduh data tertinggal",

@@ -92,3 +92,80 @@ func TestRequarantinePost(t *testing.T) {
 		t.Fatalf("calls = %v", f.requarantined)
 	}
 }
+
+// TestAcknowledgeOpenPage (I2, I3): a server root opened says so plainly and
+// offers the acknowledgement, a light confirmation, while master_returned is
+// open; a release from before the promote offers none.
+func TestAcknowledgeOpenPage(t *testing.T) {
+	const form = `action="/servers/1/ack-open"`
+	const open = "Server ini terbuka dan tidak dikunci panel"
+	released := proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RootRelease: "unknown"}
+	old := released
+	old.ClockUnixMS = time.Now().UnixMilli()
+	old.RootReleaseAt = time.Now().Add(-100 * 24 * time.Hour).Unix()
+	for name, c := range map[string]struct {
+		snap          proto.HealthSnapshot
+		alert         bool
+		button, noted bool
+	}{
+		"released, alert":     {released, true, true, true},
+		"released, no alert":  {released, false, false, true},
+		"not released":        {proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}, true, false, false},
+		"released before":     {old, true, false, false},
+		"released and locked": {proto.HealthSnapshot{MySQLOK: true, RolePin: "quarantined", ReadOnly: true, SuperReadOnly: true, RootRelease: "unknown"}, false, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := returnedEnv(t, c.snap)
+			if c.alert {
+				if _, err := e.st.OpenAlert(store.Alert{Kind: monitor.KindMasterReturned, ServerID: 1,
+					OpenedAt: time.Now(), Message: "x"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := e.do("GET", "/servers/1", nil, e.cookie())
+			wantCode(t, rec, http.StatusOK)
+			box := oldMasterBoxOf(t, rec.Body.String())
+			if got := strings.Contains(box, form); got != c.button {
+				t.Fatalf("button = %v, want %v:\n%s", got, c.button, box)
+			}
+			if got := strings.Contains(box, open); got != c.noted {
+				t.Fatalf("says open = %v, want %v:\n%s", got, c.noted, box)
+			}
+			if (c.noted || c.alert) && strings.Contains(box, "dikarantina sejak") {
+				t.Fatalf("an open server is titled as quarantined:\n%s", box)
+			}
+		})
+	}
+}
+
+// TestAcknowledgeOpenPost: the confirmation token, the answer and the audit.
+func TestAcknowledgeOpenPost(t *testing.T) {
+	e, f := returnedEnv(t, proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RootRelease: "unknown"})
+	c := e.cookie()
+	rec := e.do("POST", "/servers/1/ack-open", url.Values{}, c)
+	if rec.Code == http.StatusSeeOther || len(f.acked) != 0 {
+		t.Fatalf("without a token: %d, %v", rec.Code, f.acked)
+	}
+	for _, tc := range []struct {
+		err  error
+		code int
+		want string
+	}{
+		{nil, http.StatusOK, "Peringatan ditutup."},
+		{orchestrator.ErrNotReleased, http.StatusBadRequest, "Peringatan tidak ditutup"},
+	} {
+		f.ack = func(context.Context, int64) error { return tc.err }
+		form := url.Values{"confirm_token": {confirmToken(t, e, web.ActAckOpen, "server", 1)}}
+		rec := e.do("POST", "/servers/1/ack-open", form, c)
+		if rec.Code == http.StatusSeeOther {
+			rec = e.do("GET", rec.Header().Get("Location"), nil, c)
+		}
+		wantCode(t, rec, tc.code)
+		wantBody(t, rec, tc.want)
+	}
+	if len(f.acked) != 2 {
+		t.Fatalf("calls = %v", f.acked)
+	}
+	rec = e.do("GET", "/audit", nil, c)
+	wantBody(t, rec, "Akui server terbuka")
+}

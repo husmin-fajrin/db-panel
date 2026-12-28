@@ -78,7 +78,7 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		d.promoteMu.Lock()
 		defer d.promoteMu.Unlock()
 		if p.Automatic {
-			if err := d.pins.allowAutomaticQuarantine(p.PromotionID); err != nil {
+			if err := d.pins.allowAutomaticQuarantine(p.PromotionID, p.PromotedAgoSec); err != nil {
 				return nil, err
 			}
 		}

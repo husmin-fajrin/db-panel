@@ -47,6 +47,8 @@ type fakeOrch struct {
 	st                      *store.Store
 	requarantine            func(context.Context, int64) (proto.QuarantineResult, error)
 	requarantined           []int64
+	ack                     func(context.Context, int64) error
+	acked                   []int64
 
 	mu    sync.Mutex
 	calls []string
@@ -506,6 +508,14 @@ func (f *fakeOrch) RequarantineOldMaster(ctx context.Context, id int64) (proto.Q
 		return f.requarantine(ctx, id)
 	}
 	return proto.QuarantineResult{Applied: true, StartLocked: true}, nil
+}
+
+func (f *fakeOrch) AcknowledgeOpen(ctx context.Context, id int64) error {
+	f.acked = append(f.acked, id)
+	if f.ack != nil {
+		return f.ack(ctx, id)
+	}
+	return nil
 }
 
 func (f *fakeOrch) StartSalvage(_ context.Context, id int64) (string, error) {

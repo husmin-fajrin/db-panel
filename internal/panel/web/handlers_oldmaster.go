@@ -381,6 +381,10 @@ type oldMasterBox struct {
 	// delivered and the agent's live report shows the server open under a
 	// pin the agent takes it on. RootReleased: it also says root opened it.
 	Requarantine, RootReleased bool
+	// NotHeld: the server is read open or master_returned is open, so the box
+	// does not call it quarantined. OpenByRoot: its live report shows root
+	// opened it; Acknowledge offers to end the alert then.
+	NotHeld, OpenByRoot, Acknowledge bool
 	// Leftover is the latest check (nil: never run); LeftoverSummary its
 	// sentence.
 	Leftover *orchestrator.LeftoverCheck
@@ -625,7 +629,16 @@ func (a *app) oldMasterViews(ctx context.Context, srv store.Server, p *serverDet
 		broken, _ := monitor.QuarantineReading(v.Snap)
 		box.Requarantine = broken && p.Online && !box.QuarantinePending && v.Snap.PinError == "" &&
 			v.Snap.RolePin != store.RoleReplica && v.Snap.RolePin != store.RoleUnassigned
-		box.RootReleased = box.Requarantine && v.Snap.RootRelease != ""
+		released := monitor.ReleasedSince(v.Snap, v.ReceivedAt, prom)
+		box.RootReleased = box.Requarantine && released
+		box.OpenByRoot = broken && released && p.Online && !box.QuarantinePending
+		box.NotHeld = broken
+	}
+	switch _, err := a.Store.GetOpenAlert(monitor.KindMasterReturned, srv.ID); {
+	case err == nil:
+		box.NotHeld, box.Acknowledge = true, box.OpenByRoot
+	case !errors.Is(err, store.ErrNotFound):
+		return err
 	}
 	if box.NewMaster, err = a.Store.GetServer(prom.NewMasterServerID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -765,6 +778,7 @@ func (a *app) oldMasterFromPath(w http.ResponseWriter, r *http.Request) (store.S
 // agent answered.
 const (
 	noticeRequarantined = "karantina-terpasang"
+	noticeAcknowledged  = "peringatan-ditutup"
 	// msgRequarantineNoStartLock is P797.
 	msgRequarantineNoStartLock = "Karantina sudah terpasang lagi, tetapi kunci start belum terjamin; lihat peringatan di " +
 		"halaman server ini."
@@ -802,6 +816,24 @@ func (a *app) requarantine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/servers/"+strconv.FormatInt(srv.ID, 10)+"?pesan="+noticeRequarantined, http.StatusSeeOther)
+}
+
+// acknowledgeOpen is "Server ini memang dibuka dengan sengaja" on an old
+// master root opened.
+func (a *app) acknowledgeOpen(w http.ResponseWriter, r *http.Request) {
+	srv, ok := a.oldMasterFromPath(w, r)
+	if !ok || !a.requireConfirmLight(w, r, ActAckOpen, auditServer, srv.ID) {
+		return
+	}
+	err := a.Orchestrator.AcknowledgeOpen(r.Context(), srv.ID)
+	a.audit(r, "old_master_ack_open", auditServer, srv.ID, nil, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("open server not acknowledged", "server", srv.ID, "err", logErr(err))
+		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: a.shownError(err)})
+		return
+	}
+	a.Logger.Info("open server acknowledged", "server", srv.ID, "by", auth.UsernameFrom(r.Context()))
+	http.Redirect(w, r, "/servers/"+strconv.FormatInt(srv.ID, 10)+"?pesan="+noticeAcknowledged, http.StatusSeeOther)
 }
 
 // startLeftover is "Periksa data tertinggal" (no token: it only reads).

@@ -1599,7 +1599,7 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		params := proto.QuarantineParams{NewMaster: cred}
 		if prom, perr := r.d.Store.GetPromotion(promID); perr == nil {
-			params.PromotionID = promotionID(prom)
+			params.PromotionID = monitor.PromotionID(prom)
 		}
 		err = r.promoteCmdErr(oldID, r.d.Hub.Call(cctx, oldID, "mysql.quarantine", params, &res))
 		cancel()
@@ -2294,6 +2294,14 @@ type PromotionServer struct {
 	// Recorded: the agent said it recorded this promotion; only then does
 	// its not knowing it any more prove anything (quarantine_again.go).
 	Recorded bool `json:"recorded,omitempty"`
+	// AutoEpisode is the opening of master_returned for which the panel
+	// decided whether to send the quarantine by itself (episodeKey);
+	// AutoOutcome what came of it, AutoError why that send failed. Acked is
+	// the root release the operator acknowledged (releaseKey).
+	AutoEpisode string `json:"auto_episode,omitempty"`
+	AutoOutcome string `json:"auto_outcome,omitempty"`
+	AutoError   string `json:"auto_error,omitempty"`
+	Acked       string `json:"acked,omitempty"`
 }
 
 // PromotionServer roles and the old master's states.
@@ -2407,6 +2415,7 @@ func (r *Runner) markQuarantine(promID, oldID int64, pending bool, detail string
 			TriedAt: tried, Refused: refused, Recorded: slices.Contains(recorded, true)}
 		if old.Role == PromotionOldMaster {
 			s.Recorded = s.Recorded || old.Recorded
+			s.AutoEpisode, s.AutoOutcome, s.AutoError, s.Acked = old.AutoEpisode, old.AutoOutcome, old.AutoError, old.Acked
 			if tried == nil {
 				s.TriedAt = old.TriedAt
 			}

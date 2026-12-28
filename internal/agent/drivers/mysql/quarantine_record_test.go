@@ -1,9 +1,11 @@
 package mysql_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -12,7 +14,7 @@ import (
 // wantRecords checks what p reports of its quarantine records.
 func wantRecords(t *testing.T, p *mysql.Pins, when, state, known, released string) {
 	t.Helper()
-	s, k, r := p.QuarantineRecords()
+	s, k, r, _ := p.QuarantineRecords()
 	if s != state || k != known || r != released {
 		t.Errorf("%s: records = %q, %q, %q; want %q, %q, %q", when, s, k, r, state, known, released)
 	}
@@ -120,6 +122,35 @@ func TestQuarantineCommandRecordsAndRefusesAutomatic(t *testing.T) {
 	again.PromotionID = "9-3000"
 	wantRefused(t, "automatic on a quarantined server", r.quarantine(again), "karantina otomatis ditolak", "bukan master")
 
+	// A release from before the promotion does not count; one from since it
+	// does, and so does one naming it.
+	for _, c := range []struct {
+		name, release string
+		age           time.Duration
+		taken         bool
+	}{
+		{"before the promotion", "unknown", time.Hour, true},
+		{"since the promotion", "unknown", time.Second, false},
+		{"naming the promotion", "20-1", time.Hour, false},
+	} {
+		if err := r.d.Pins().SetRole("master"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(r.dir, mysql.QuarantinePromotionFile)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		writeRelease(t, r.dir, c.release, time.Now().Add(-c.age))
+		p := quarantineParams
+		p.PromotionID, p.Automatic, p.PromotedAgoSec = "20-1", true, 600
+		resp := r.quarantine(p)
+		if c.taken != resp.OK {
+			t.Fatalf("release %s: %+v, want taken %v", c.name, resp, c.taken)
+		}
+	}
+	if err := r.d.Pins().RecordQuarantine("8-2000"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Root releases it; the button quarantines it again and takes the
 	// release back.
 	if err := r.d.Pins().SetRole("master"); err != nil {
@@ -153,4 +184,12 @@ func TestQuarantineCommandRecordsAndRefusesAutomatic(t *testing.T) {
 		t.Fatalf("quarantine with MySQL down = %+v, want recorded, not applied", res)
 	}
 	wantRecords(t, r.d.Pins(), "MySQL down", proto.QuarantineRecordsOK, "9-3000", "")
+}
+
+// writeRelease puts a release record of id made at at.
+func writeRelease(t *testing.T, dir, id string, at time.Time) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, mysql.RootReleaseFile), fmt.Appendf(nil, "%s@%d\n", id, at.Unix()), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

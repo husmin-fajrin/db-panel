@@ -763,6 +763,7 @@ var lightTargets = []struct {
 	{web.ActConnectMySQL, "server", 2},
 	{web.ActStopReplica, "replica", 2},
 	{web.ActTelegram, "settings", 0},
+	{web.ActAckOpen, "server", 2},
 }
 
 // TestWindowIssuesLightTokenWithoutPassword (spec 5.1): right after login
@@ -801,8 +802,8 @@ func TestWindowIssuesLightTokenWithoutPassword(t *testing.T) {
 	for _, l := range lightTargets {
 		windowToken(t, e, l.action, l.kind, l.id, c)
 	}
-	if all, unused := confirmRows(t, e); all != 7 || unused != 7 {
-		t.Fatalf("confirmations = %d, unused window tokens %d; want 7 and 7", all, unused)
+	if all, unused := confirmRows(t, e); all != 8 || unused != 8 {
+		t.Fatalf("confirmations = %d, unused window tokens %d; want 8 and 8", all, unused)
 	}
 }
 
