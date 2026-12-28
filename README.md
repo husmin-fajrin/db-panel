@@ -726,6 +726,11 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
   Tahap **Verifikasi** menunggu paling lama 1 menit sampai sambungan itu
   terbukti; bila tidak, replikasi dihentikan dan pekerjaan gagal.
 
+**Server dengan lebih dari 5000 database.** Panel hanya bisa mendaftar 5000
+database per server. Bila master atau server tujuan punya lebih dari itu,
+pekerjaan buat replika, bangun ulang dan resync berhenti dengan pesan:
+"database di <server> lebih dari 5000, lebih banyak daripada yang bisa didaftar panel; pekerjaan dihentikan pada langkah ini, tanpa membuang atau menyalin database. Minta administrator MySQL mengurangi database yang tidak diperlukan di server itu sampai paling banyak 5000, lalu ulangi pekerjaan ini. Bila tidak bisa dikurangi, replika untuk server ini harus disiapkan di luar panel".
+
 ### Sertifikat MySQL
 
 Panel punya penerbit sertifikat sendiri untuk MySQL (CA MySQL,

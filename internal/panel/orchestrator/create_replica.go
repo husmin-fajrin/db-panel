@@ -403,6 +403,19 @@ func (jr *jobRun) replicaCheckMaster(ctx context.Context, _ bool) (outcome, erro
 	if err != nil {
 		return outcome{}, err
 	}
+	// The stored list does not say whether it was cut. Only a full one can
+	// be: then the master is asked again.
+	if len(inv.Databases) >= maxInventoryDBs {
+		res, cut, err := jr.r.refreshInventory(ctx, jr.master())
+		if err != nil {
+			jr.logf("error", "Inventaris master tidak bisa dibaca: %v", err)
+			return outcome{}, errors.New("inventaris master tidak bisa dibaca; pekerjaan ditolak agar tidak ada database yang dibuang tanpa dicek")
+		}
+		if cut {
+			return outcome{}, errTooManyDatabases("server master (" + jr.serverName(jr.master()) + ")")
+		}
+		inv.Databases = res.Databases
+	}
 	sizes := map[string]uint64{}
 	var names []string
 	for _, d := range inv.Databases {
@@ -643,9 +656,13 @@ func hasCheck(checks []proto.Check, id, status string) bool {
 func (jr *jobRun) leftoverDatabases(ctx context.Context) ([]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	res, err := jr.r.readInventory(cctx, jr.target())
+	res, cut, err := jr.r.refreshInventory(cctx, jr.target())
 	if err != nil {
 		return nil, err
+	}
+	// A cut list cannot say which databases are leftovers (R-130).
+	if cut {
+		return nil, errTooManyDatabases("server tujuan (" + jr.serverName(jr.target()) + ")")
 	}
 	var out []string
 	for _, d := range res.Databases {
