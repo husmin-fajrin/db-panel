@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -383,4 +384,48 @@ func TestRebuildWaitsForTheSendLock(t *testing.T) {
 		j, _, err := e.st.GetJob(id)
 		return err == nil && j.Status != store.JobQueued
 	})
+}
+
+// TestReturnedAlertOffersCheckOnlyWhereItRuns: the locked alert names
+// "Periksa data tertinggal" only while the panel offers it: not after a
+// rebuild began its copy, not once no topology names the old master.
+func TestReturnedAlertOffersCheckOnlyWhereItRuns(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(t *testing.T, g *promoteRig)
+		check  bool
+	}{
+		"offered": {func(*testing.T, *promoteRig) {}, true},
+		"rebuild began its copy": {func(t *testing.T, g *promoteRig) {
+			params := fmt.Sprintf(`{"master_server_id":%d,"rebuild_old_master":true,"rebuild_promotion_id":%d}`, g.c.id, g.promotion().ID)
+			if err := g.e.st.CreateJob(store.Job{ID: "copied", Kind: KindCreateReplica, ServerID: g.m.id, ParamsJSON: params,
+				CreatedAt: time.Now()}, []string{"a", stepCopyName, "c"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.e.st.UpdateJob("copied", store.JobFailed, 2, "x", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		"promoted again": {func(t *testing.T, g *promoteRig) {
+			if err := g.e.st.SwapMaster(g.topo.ID, g.c.id, g.b.id, "10.0.0.3", 3306, "job:test", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, clk := returnedRig(t, true)
+			e := g.e
+			c.change(t, g)
+			// The alert is already open, as after a panel restart.
+			if _, err := e.st.OpenAlert(store.Alert{ServerID: g.m.id, Kind: monitor.KindMasterReturned, Message: "x",
+				OpenedAt: clk.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			g.reports(clk, g.m.id, lockedSnap)
+			pass(e)
+			msg := e.alerts.lastReturned()
+			if !strings.Contains(msg, textReturnedLocked) || strings.Contains(msg, textReturnedCheck) != c.check {
+				t.Fatalf("alert %q; names the check = %v, want %v", msg, !c.check, c.check)
+			}
+		})
+	}
 }
