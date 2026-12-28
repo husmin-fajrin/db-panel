@@ -72,11 +72,26 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		if err := d.checkCA(p.NewMaster.SSLCA); err != nil {
 			return nil, err
 		}
+		if p.PromotionID != "" && !promotionIDRe.MatchString(p.PromotionID) {
+			return nil, &commands.ParamError{Msg: "parameter tidak valid: promotion_id"}
+		}
 		d.promoteMu.Lock()
 		defer d.promoteMu.Unlock()
+		if p.Automatic {
+			if err := d.pins.allowAutomaticQuarantine(p.PromotionID); err != nil {
+				return nil, err
+			}
+		}
 		res, err := d.quarantine(ctx, h, p.NewMaster)
 		if err != nil {
 			return nil, err
+		}
+		// The quarantine stands whatever the record does: without it the
+		// panel only never sends one by itself.
+		if err := d.pins.RecordQuarantine(p.PromotionID); err != nil {
+			d.warn("quarantine taken but its promotion could not be recorded", "err", err)
+		} else {
+			res.Recorded = p.PromotionID != ""
 		}
 		d.log("mysql quarantine", "new_source", peerKey(p.NewMaster), "applied", res.Applied, "already", res.Already,
 			"start_locked", res.StartLocked)

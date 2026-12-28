@@ -88,6 +88,9 @@ func TestChanged(t *testing.T) {
 		{name: "connections 81 to 99", prev: func(s *proto.HealthSnapshot) { s.ThreadsConnected = 81 },
 			cur: func(s *proto.HealthSnapshot) { s.ThreadsConnected = 99 }, want: false},
 		{name: "restart", cur: func(s *proto.HealthSnapshot) { s.UptimeSec = 5 }, want: true},
+		{name: "quarantine records", cur: func(s *proto.HealthSnapshot) { s.QuarantineRecords = "unreadable" }, want: true},
+		{name: "quarantine promotion", cur: func(s *proto.HealthSnapshot) { s.QuarantinePromotion = "7-1000" }, want: true},
+		{name: "root release", cur: func(s *proto.HealthSnapshot) { s.RootRelease = "unknown" }, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

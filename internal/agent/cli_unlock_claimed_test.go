@@ -79,7 +79,8 @@ type fakeSession struct {
 
 	openErr error
 	lockErr error
-	ro, sro bool // flags read now (set both false by a successful OpenWrites)
+	ro, sro bool   // flags read now (set both false by a successful OpenWrites)
+	onOpen  func() // called as OpenWrites is entered
 	flagErr error
 	opened  bool
 
@@ -180,6 +181,9 @@ func (f *fakeSession) TakeClaim(context.Context) (unlockClaim, bool, error) {
 }
 
 func (f *fakeSession) OpenWrites(_ context.Context, c unlockClaim) error {
+	if f.onOpen != nil {
+		f.onOpen()
+	}
 	if c != nil {
 		f.rec("OpenWrites+claim")
 	} else {

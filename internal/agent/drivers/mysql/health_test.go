@@ -431,7 +431,33 @@ func TestSnapshotReportsPins(t *testing.T) {
 		}
 	})
 
+	// The quarantine records travel with the pins, MySQL or not.
+	t.Run("quarantine records", func(t *testing.T) {
+		dir := pinDir(t, "quarantined", "10.0.0.2:3306")
+		s := snap(&mysql.Driver{PinDir: dir})
+		if s.QuarantineRecords != "ok" || s.QuarantinePromotion != "" || s.RootRelease != "" {
+			t.Errorf("records = %q, %q, %q; want ok and none", s.QuarantineRecords, s.QuarantinePromotion, s.RootRelease)
+		}
+		p, err := mysql.LoadPins(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.RecordQuarantine("7-1000"); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetRole("master"); err != nil {
+			t.Fatal(err)
+		}
+		s = snap(&mysql.Driver{PinDir: dir})
+		if s.RolePin != "master" || s.QuarantinePromotion != "7-1000" || s.RootRelease != "7-1000" {
+			t.Errorf("after the release: pin %q, records %q, %q", s.RolePin, s.QuarantinePromotion, s.RootRelease)
+		}
+	})
+
 	t.Run("no pins", func(t *testing.T) {
+		if s := snap(&mysql.Driver{}); s.QuarantineRecords != "" {
+			t.Errorf("QuarantineRecords = %q without pins", s.QuarantineRecords)
+		}
 		if s := snap(&mysql.Driver{}); s.RolePin != "" || s.SourcePin != "" || s.PinError != "" {
 			t.Errorf("RolePin=%q SourcePin=%q PinError=%q; want all empty", s.RolePin, s.SourcePin, s.PinError)
 		}

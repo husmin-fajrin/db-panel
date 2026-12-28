@@ -1536,6 +1536,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	// the lock file stays.
 	var clearErr, flagsErr, markErr, unsynced error
 	var ro, sro bool
+	noteRootRelease(p, stderr)
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		open := func() error { return mysql.CLIOpenWrites(ctx, db) }
 		if sign != nil {
@@ -1611,6 +1612,21 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		return 1
 	}
 	return 0
+}
+
+// textReleaseNotRecorded is P802: unlock-master could not record that root
+// opens this server.
+const textReleaseNotRecorded = "Perhatian: pembukaan ini tidak bisa dicatat di direktori agent (%v), jadi panel mungkin tidak " +
+	"tahu server ini sengaja dibuka."
+
+// noteRootRelease records that root is about to open this server
+// (mysql.RootReleaseFile), before MySQL is opened. A record that cannot be
+// written never stops the opening: unlock-master is the exit of a locked
+// master.
+func noteRootRelease(p *mysql.Pins, stderr io.Writer) {
+	if err := p.RecordRootRelease(); err != nil {
+		fmt.Fprintf(stderr, textReleaseNotRecorded+"\n", err)
+	}
 }
 
 // textArmedFlockFailed is unlock-master's refusal when the lock file's flock

@@ -50,6 +50,19 @@ type HealthSnapshot struct {
 	SourcePin string `json:"source_pin,omitempty"`
 	PinError  string `json:"pin_error,omitempty"`
 
+	// What the agent keeps about the quarantine of this server, read with
+	// the pins. QuarantineRecords is QuarantineRecordsOK or
+	// QuarantineRecordsUnreadable, "" from an agent before these records
+	// (or one that keeps no pins). QuarantinePromotion is the promotion of
+	// the last mysql.quarantine this agent took, "" when it knows none.
+	// RootRelease is set while root's opening of the server by a local
+	// command stands on record: that promotion, or RootReleaseUnknown when
+	// the agent knew none then. Under QuarantineRecordsUnreadable the last
+	// two are "" and say nothing.
+	QuarantineRecords   string `json:"quarantine_records,omitempty"`
+	QuarantinePromotion string `json:"quarantine_promotion,omitempty"`
+	RootRelease         string `json:"root_release,omitempty"`
+
 	// OpenNeedsRoot and OpenNeedsRootKind are MySQLStatus's (spec 5.5),
 	// carried by the periodic report too, so that the panel's gate reads
 	// them without a call: nil from an agent before this field or while
@@ -100,6 +113,14 @@ type HealthSnapshot struct {
 	PromoteLockClaimed    bool   `json:"promote_lock_claimed,omitempty"`
 	PromoteLockClaimedWhy string `json:"promote_lock_claimed_why,omitempty"`
 }
+
+// The values of HealthSnapshot.QuarantineRecords, and of RootRelease when
+// the agent knew no promotion.
+const (
+	QuarantineRecordsOK         = "ok"
+	QuarantineRecordsUnreadable = "unreadable"
+	RootReleaseUnknown          = "unknown"
+)
 
 // BackupState is what the agent read of the backup folder: the age and
 // size of its newest regular file, never a file name.

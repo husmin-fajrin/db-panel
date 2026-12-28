@@ -1056,6 +1056,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		}
 	}
 	bypass := u.bypassText()
+	noteRootRelease(u.p, u.stderr)
 	openErr := o.sess.OpenWrites(o.ctx, claim)
 	release()
 	if openErr != nil {

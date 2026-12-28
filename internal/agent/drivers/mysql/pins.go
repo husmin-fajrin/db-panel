@@ -574,6 +574,15 @@ func (p *Pins) SetRole(role string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.forget()
+	// Any role but quarantined is root opening the server: on record before
+	// the role changes. Quarantined takes an earlier release back.
+	if role == roleQuarantined {
+		if err := removeFile(p.path(RootReleaseFile)); err != nil {
+			return err
+		}
+	} else if err := p.recordRootReleaseLocked(); err != nil {
+		return err
+	}
 	// set-role master removes the record below; every other role keeps it,
 	// without the mark a server that was a master cannot vouch for.
 	if role != roleMaster {

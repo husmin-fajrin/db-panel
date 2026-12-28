@@ -663,6 +663,14 @@ type PromoteResult struct {
 // hold this server's transactions.
 type QuarantineParams struct {
 	NewMaster PeerCred `json:"new_master"`
+	// PromotionID names the promotion that made this server the old master;
+	// the agent records it (QuarantineResult.Recorded) and reports it back
+	// (HealthSnapshot.QuarantinePromotion). "" from a panel before it.
+	PromotionID string `json:"promotion_id,omitempty"`
+	// Automatic: the panel sends this by itself, not on a click. The agent
+	// then takes it only on a server pinned master with no root release on
+	// record and no knowledge of PromotionID.
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 // QuarantineResult is the answer to mysql.quarantine. Applied is false
@@ -685,6 +693,9 @@ type QuarantineResult struct {
 	StartLockReason   string   `json:"start_lock_reason,omitempty"`
 	MACConfined       bool     `json:"mac_confined,omitempty"`
 	OperatorInitFiles []string `json:"operator_init_files,omitempty"`
+	// Recorded: the agent recorded PromotionID. false from an agent before
+	// the record, or when it could not be written.
+	Recorded bool `json:"recorded,omitempty"`
 }
 
 // StartLockState is the start lock of a quarantined server (or of one
