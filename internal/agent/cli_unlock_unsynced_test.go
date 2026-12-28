@@ -116,3 +116,23 @@ func TestUnlockOtherRemovalsReportUnsynced(t *testing.T) {
 		})
 	}
 }
+
+// Only the lock file's removal is not synced; the note's removal then syncs.
+// What was said (P768) still ends the command with exit 1.
+func TestUnlockNoteBesideCandidateLockOneUnsyncedRemoval(t *testing.T) {
+	r := newUnlockRig(t, "replica", claimRuleLock())
+	putNote(t, r, noteUUID+"\n")
+	failed := false
+	t.Cleanup(mysql.SetDirSyncHook(func(string) error {
+		if _, err := os.Lstat(filepath.Join(r.dir, mysql.LockFile)); errors.Is(err, os.ErrNotExist) && !failed {
+			failed = true
+			return errors.New("sync gagal (test)")
+		}
+		return nil
+	}))
+	code, out, errOut := r.run("ya\nya\n")
+	if !failed {
+		t.Fatal("no sync failed")
+	}
+	wantCleanedUp(t, r, code, out, errOut)
+}

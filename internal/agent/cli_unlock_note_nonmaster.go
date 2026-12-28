@@ -142,9 +142,10 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 		// The lock file goes under the flock as on any other role (item 5),
 		// and the note in the same hold; enter converts the armed record
 		// first (ruling R292).
-		o, code := u.enter()
+		// enterCode, not code: the deferred P768 below sets the result.
+		o, enterCode := u.enter()
 		if o == nil {
-			return code
+			return enterCode
 		}
 		defer o.release()
 		removeCode, unsynced := u.removeOnly(o)
