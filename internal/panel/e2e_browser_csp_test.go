@@ -511,6 +511,12 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 		t.Fatalf("promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, promoteID))
 	}
 	e.wantQuarantined(t, m)
+	// The new master's Buat replika form is judged from its report: until
+	// the first one after the promote it still says pinned replica.
+	waitForWithin(t, e2eWait, ra.name+" reported pinned master", func() bool {
+		v, ok := p.Monitor.View(ra.srv())
+		return ok && v.Snap != nil && v.Snap.RolePin == store.RoleMaster
+	})
 	var round3 []tourEntry
 	round3 = append(round3, generalPages...)
 	for _, n := range []*e2eNode{m, ra, rb} {
