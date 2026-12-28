@@ -199,6 +199,14 @@ func TestQuarantineStepLogsUnguardedStartLock(t *testing.T) {
 			}
 		}
 	})
+	t.Run("weak account", func(t *testing.T) {
+		log := run(t, proto.QuarantineResult{Applied: true, StartLocked: true,
+			GrantsNote: "Akun MySQL agent di server ini (a@localhost) kurang hak."})
+		want := "Pesan dari agent db-master (bukan dari panel): Akun MySQL agent di server ini (a@localhost) kurang hak."
+		if !strings.Contains(log, want) || !strings.Contains(log, "dikarantina di bawah master baru") {
+			t.Fatalf("job log lacks the grants note %q:\n%s", want, log)
+		}
+	})
 	t.Run("locked", func(t *testing.T) {
 		log := run(t, proto.QuarantineResult{Applied: true, StartLocked: true})
 		if strings.Contains(log, "belum terjamin terkunci") {

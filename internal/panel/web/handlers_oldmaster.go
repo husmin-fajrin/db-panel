@@ -802,6 +802,10 @@ const (
 	// when the start lock is not sure either (P803).
 	msgRequarantineMySQLDown  = "Karantina sudah dicatat di server itu; MySQL-nya tidak menjawab, jadi baca-saja berlaku setelah MySQL hidup."
 	msgRequarantineNoLockDown = "Kunci start belum terjamin: jangan biarkan aplikasi menulis ke server itu saat MySQL hidup."
+	// msgRequarantineDone is P905, before the agent's words about its grants.
+	msgRequarantineDone = "Karantina sudah terpasang lagi."
+	// maxGrantsNote bounds those words: the list of grants is at their end.
+	maxGrantsNote = 1024
 )
 
 // requarantine is "Pasang karantina lagi" on an old master.
@@ -826,6 +830,12 @@ func (a *app) requarantine(w http.ResponseWriter, r *http.Request) {
 		msg = msgRequarantineMySQLDown
 	case !res.StartLocked:
 		msg = msgRequarantineNoStartLock
+	}
+	if res.GrantsNote != "" {
+		if msg == "" {
+			msg = msgRequarantineDone
+		}
+		msg += " " + orchestrator.AgentQuoteN(srv.Name, res.GrantsNote, maxGrantsNote)
 	}
 	if msg != "" {
 		a.renderServer(w, r, srv, serverView{Status: http.StatusOK, Flash: msg})

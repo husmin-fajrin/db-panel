@@ -149,9 +149,17 @@ func (d *Driver) registerConnect(reg *commands.Registry) {
 		// its stored account unless the new one can do what the guard and
 		// the rebuild need: an account without SYSTEM_VARIABLES_ADMIN could
 		// not put read-only back.
-		if len(res.MissingGrants) > 0 && d.pins != nil {
+		if d.pins != nil {
 			if role, err := d.pins.roleErr(); err != nil || role == roleQuarantined {
-				return nil, &commands.ParamError{Msg: fmt.Sprintf(connectWeakQuarantinedText, res.Account)}
+				weak := res.MissingGrants
+				if len(weak) == 0 {
+					if weak, err = directMissing(ctx, db, res.Account, masterGrants, res.Status.Version); err != nil {
+						return nil, err
+					}
+				}
+				if len(weak) > 0 {
+					return nil, &commands.ParamError{Msg: fmt.Sprintf(connectWeakQuarantinedText, res.Account)}
+				}
 			}
 		}
 		// Without the operator's consent to an untested version the account
@@ -516,6 +524,10 @@ const grantPrivileges = `([A-Z0-9_ ,]+)`
 // and grants on one database, table or column do not match.
 var globalGrant = regexp.MustCompile(`^GRANT ` + grantPrivileges + ` ON \*\.\* TO (.+?)( WITH GRANT OPTION)?$`)
 
+// revokedPrivileges matches a partial revoke row of SHOW GRANTS
+// ("REVOKE SELECT ON `db`.* FROM `u`@`h`"): its privileges.
+var revokedPrivileges = regexp.MustCompile(`^REVOKE ` + grantPrivileges + ` ON `)
+
 // isDynamic reports whether a privilege is a dynamic one (SYSTEM_VARIABLES_ADMIN);
 // static privileges have no underscore (SELECT, LOCK TABLES, SUPER, USAGE).
 func isDynamic(priv string) bool { return strings.Contains(priv, "_") }
@@ -528,7 +540,14 @@ func missingGrants(grants []string, account string, req grantSet) []string {
 	held := map[string]bool{}      // privilege -> held
 	grantable := map[string]bool{} // privilege -> held WITH GRANT OPTION
 	staticGO, all, allGO := false, false, false
+	revoked := map[string]bool{} // privilege -> partly revoked on some database
 	for _, g := range grants {
+		if m := revokedPrivileges.FindStringSubmatch(strings.TrimSpace(g)); m != nil {
+			for _, priv := range strings.Split(m[1], ",") {
+				revoked[strings.TrimSpace(priv)] = true
+			}
+			continue
+		}
 		m := globalGrant.FindStringSubmatch(strings.TrimSpace(g))
 		if m == nil {
 			continue
@@ -548,7 +567,8 @@ func missingGrants(grants []string, account string, req grantSet) []string {
 			}
 		}
 	}
-	has := func(p string) bool { return all || held[p] }
+	// A partial revoke takes the privilege away; GRANT on *.* lifts it.
+	has := func(p string) bool { return (all || held[p]) && !revoked[p] }
 
 	var static, dynamic []string
 	for _, p := range req.static {

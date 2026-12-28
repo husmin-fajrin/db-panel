@@ -1109,6 +1109,11 @@ func (jr *jobRun) promoteQuarantine(ctx context.Context, _ bool) (outcome, error
 		jr.logf("warn", "Master lama dipin dikarantina, tetapi belum terjamin terkunci saat MySQL menyala: %s.%s",
 			startLockReasonText(jr.serverName(old), qres.StartLockReason), operatorInitFilesText(jr.serverName(old), qres.OperatorInitFiles))
 	}
+	if qres.GrantsNote != "" {
+		// The agent's account lacks grants, or they could not be read: the
+		// quarantine stands.
+		jr.logf("warn", "%s", AgentQuoteN(jr.serverName(old), qres.GrantsNote, maxLogLine))
+	}
 	return done("dikarantina"), nil
 }
 
@@ -1647,6 +1652,11 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		_, refused := fromAgent(err)
 		r.markQuarantine(promID, oldID, true, truncate(r.agentErrText(err), maxLogLine), &tried, refused)
 		return res, err
+	}
+	if res.GrantsNote != "" {
+		// Also for the sends without a job (a retry after the old master
+		// came back).
+		r.log.Warn("quarantined server: agent account grants", "server_id", oldID, "note", res.GrantsNote)
 	}
 	r.markQuarantine(promID, oldID, false, "", &tried, false, res.Recorded)
 	r.log.Info("old master quarantined", "server_id", oldID, "new_master", newID)

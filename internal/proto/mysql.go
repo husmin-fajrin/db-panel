@@ -723,6 +723,11 @@ type QuarantineResult struct {
 	// Recorded: the agent recorded PromotionID. false from an agent before
 	// the record, or when it could not be written.
 	Recorded bool `json:"recorded,omitempty"`
+	// GrantsNote says (Indonesian, the agent's words) that the agent's
+	// stored MySQL account lacks privileges, or that they could not be
+	// read; "" when nothing is lacking, no account is stored, or the agent
+	// is older. The quarantine stands either way.
+	GrantsNote string `json:"grants_note,omitempty"`
 }
 
 // StartLockState is the start lock of a quarantined server (or of one

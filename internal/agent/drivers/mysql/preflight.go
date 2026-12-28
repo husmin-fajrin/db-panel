@@ -123,6 +123,16 @@ func preflight(ctx context.Context, h Host, p proto.PreflightParams, quarantined
 		return proto.PreflightResult{}, err
 	}
 	f.Quarantined = quarantined
+	// A quarantined server's account must hold its privileges itself (R-138).
+	if quarantined && len(f.MissingGrants) == 0 && f.Account != "" {
+		required := masterGrants
+		if p.Role == roleReplica {
+			required = replicaGrants
+		}
+		if f.MissingGrants, err = directMissing(ctx, db, f.Account, required, f.Status.Version); err != nil {
+			return proto.PreflightResult{}, err
+		}
+	}
 	f.PinnedReplica = pinnedReplica
 	return evaluatePreflight(p, f), nil
 }

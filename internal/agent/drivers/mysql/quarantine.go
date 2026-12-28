@@ -75,31 +75,44 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		if p.PromotionID != "" && !promotionIDRe.MatchString(p.PromotionID) {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: promotion_id"}
 		}
-		d.promoteMu.Lock()
-		defer d.promoteMu.Unlock()
-		if p.Automatic {
-			if err := d.pins.allowAutomaticQuarantine(p.PromotionID, p.PromotedAgoSec); err != nil {
-				return nil, err
-			}
-		}
-		if err := d.pins.allowPendingQuarantine(p.HoldReleaseSec); err != nil {
-			return nil, err
-		}
-		res, err := d.quarantine(ctx, h, p.NewMaster)
+		res, err := d.lockedQuarantine(ctx, h, p)
 		if err != nil {
 			return nil, err
 		}
-		// The quarantine stands whatever the record does: without it the
-		// panel only never sends one by itself.
-		if err := d.pins.RecordQuarantine(p.PromotionID); err != nil {
-			d.warn("quarantine taken but its promotion could not be recorded", "err", err)
-		} else {
-			res.Recorded = p.PromotionID != ""
-		}
+		// After the quarantine and outside promoteMu: the check only adds a
+		// report (R-137).
+		res.GrantsNote = quarantineGrantsNote(ctx, h)
 		d.log("mysql quarantine", "new_source", peerKey(p.NewMaster), "applied", res.Applied, "already", res.Already,
 			"start_locked", res.StartLocked)
 		return res, nil
 	})
+}
+
+// lockedQuarantine is mysql.quarantine under promoteMu.
+func (d *Driver) lockedQuarantine(ctx context.Context, h Host, p proto.QuarantineParams) (proto.QuarantineResult, error) {
+	var res proto.QuarantineResult
+	d.promoteMu.Lock()
+	defer d.promoteMu.Unlock()
+	if p.Automatic {
+		if err := d.pins.allowAutomaticQuarantine(p.PromotionID, p.PromotedAgoSec); err != nil {
+			return res, err
+		}
+	}
+	if err := d.pins.allowPendingQuarantine(p.HoldReleaseSec); err != nil {
+		return res, err
+	}
+	res, err := d.quarantine(ctx, h, p.NewMaster)
+	if err != nil {
+		return res, err
+	}
+	// The quarantine stands whatever the record does: without it the
+	// panel only never sends one by itself.
+	if err := d.pins.RecordQuarantine(p.PromotionID); err != nil {
+		d.warn("quarantine taken but its promotion could not be recorded", "err", err)
+	} else {
+		res.Recorded = p.PromotionID != ""
+	}
+	return res, nil
 }
 
 // quarantine runs mysql.quarantine. The caller holds promoteMu.

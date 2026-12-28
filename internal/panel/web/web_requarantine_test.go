@@ -77,6 +77,10 @@ func TestRequarantinePost(t *testing.T) {
 	}{
 		{proto.QuarantineResult{Applied: true, StartLocked: true}, nil, http.StatusOK, "Karantina sudah terpasang lagi."},
 		{proto.QuarantineResult{Applied: true}, nil, http.StatusOK, "kunci start belum terjamin"},
+		{proto.QuarantineResult{Applied: true, StartLocked: true, GrantsNote: "agent kurang hak RELOAD"}, nil, http.StatusOK,
+			"Karantina sudah terpasang lagi. Pesan dari agent "},
+		{proto.QuarantineResult{Applied: true, GrantsNote: "agent kurang hak RELOAD"}, nil, http.StatusOK,
+			"agent kurang hak RELOAD"},
 		{proto.QuarantineResult{StartLocked: true}, nil, http.StatusOK, "MySQL-nya tidak menjawab"},
 		{proto.QuarantineResult{}, orchestrator.ErrRequarantineBusy, http.StatusBadRequest, "masih ada pekerjaan"},
 	} {
@@ -89,7 +93,7 @@ func TestRequarantinePost(t *testing.T) {
 		wantCode(t, rec, tc.code)
 		wantBody(t, rec, tc.want)
 	}
-	if len(f.requarantined) != 4 {
+	if len(f.requarantined) != 6 {
 		t.Fatalf("calls = %v", f.requarantined)
 	}
 }

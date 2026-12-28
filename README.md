@@ -5722,6 +5722,21 @@ menggantikan langkah SQL dengan tangan:
   **Master lama sempat bisa ditulis** menulis "Agent tidak bisa memeriksa
   atau memasang lagi kunci baca-saja master lama ini …".
 
+Saat mengarantina, agent memeriksa hak akun MySQL yang disimpannya.
+Pemeriksaan ini tidak pernah menolak atau menunda karantina (paling lama 5
+detik sesudah karantina terpasang); hasilnya hanya laporan. Laporan itu tampil
+di log pekerjaan promote dan sesudah tombol **Pasang karantina lagi**, di bawah
+label "Pesan dari agent". Sesudah tombol itu, kalimat panel di depannya adalah
+"Karantina sudah terpasang lagi." Karantina yang dikirim ulang oleh panel tanpa
+pekerjaan (agent sempat terputus) hanya mencatatnya di log panel. Teksnya:
+
+- "Akun MySQL agent di server ini (`<akun>`) kurang hak, sehingga penjaga karantina bisa gagal menjaga server ini tetap baca-saja (read-only) dan pembangunan ulang bisa gagal. Karantina tetap dipasang. Jalankan di server ini: sudo dbpanel agent grant-admin. Yang kurang: `<daftar hak>`"
+- "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apakah lengkap. Karantina tetap dipasang. Sesudah MySQL server ini bisa dibaca, jalankan di server ini: sudo dbpanel agent grant-admin (ia menyebut hak yang kurang, atau bahwa tidak ada); bila perintah itu menolak akun yang tersimpan, jalankan sudo dbpanel agent reset-admin"
+
+Hak yang dicabut sebagian (`partial_revokes`) dihitung kurang; `GRANT` pada
+`*.*` mengembalikannya. Di server yang dikarantina, hak yang hanya dipegang
+lewat role juga dihitung kurang.
+
 Keduanya hanya bekerja di server yang dikarantina, dengan pemeriksaan yang
 sama dengan `drop-database` (peran, kunci baca-saja yang dibuka pekerjaan
 lain, kunci yang tidak terpasang penuh), masuk ke MySQL sebagai root lewat

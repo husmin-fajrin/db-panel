@@ -1933,3 +1933,15 @@ func SetHiddenFromAgent(l []string) (restore func()) {
 	hiddenFromAgent = l
 	return func() { hiddenFromAgent = old }
 }
+
+// SetQuarantineGrants replaces the stored account's grants read of
+// mysql.quarantine and its bound; it returns the function that restores
+// both.
+func SetQuarantineGrants(read func(context.Context, Host) (string, []string, error), wait time.Duration) (restore func()) {
+	oldRead, oldWait := readStoredMissing, grantsCheckWait
+	if read != nil {
+		readStoredMissing = read
+	}
+	grantsCheckWait = wait
+	return func() { readStoredMissing, grantsCheckWait = oldRead, oldWait }
+}
