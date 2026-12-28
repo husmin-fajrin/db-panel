@@ -348,6 +348,23 @@ func TestInstallDebianUsesDistroWhenSeriesMatches(t *testing.T) {
 	})
 }
 
+// repoInstall runs an 8.0 install from MySQL's repository, the series whose
+// channel is known, on a rig whose MySQL is of series installed. Every step
+// runs on any build; only on an 8.0 one does the job then end well.
+func repoInstall(t *testing.T, r *installRig, installed string) {
+	t.Helper()
+	d := r.run(t, proto.InstallParams{Series: "8.0"})
+	if installed != "8.0" {
+		if d.OK || !strings.Contains(d.Error, "(seri "+installed+"), bukan seri 8.0") {
+			t.Fatalf("done = %+v, want a series mismatch", d)
+		}
+		return
+	}
+	if res := installResult(t, d); res.Source != "mysql-repo" {
+		t.Fatalf("source = %q, want mysql-repo", res.Source)
+	}
+}
+
 func TestInstallDebianAddsMySQLRepoOtherwise(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	_, series := instanceVersion(t, inst)
@@ -355,10 +372,7 @@ func TestInstallDebianAddsMySQLRepoOtherwise(t *testing.T) {
 	r.host = inst.HostWith(r.creds)
 	r.inst.outputs[aptPolicy] = policyWith("(none)")
 
-	res := installResult(t, r.run(t, proto.InstallParams{Series: series}))
-	if res.Source != "mysql-repo" {
-		t.Fatalf("source = %q, want mysql-repo", res.Source)
-	}
+	repoInstall(t, r, series)
 	deb := filepath.Join(r.inst.dir, path.Base(aptConfigURL))
 	wantLines(t, r.log.get(), []string{
 		noninteract + "apt-get update",
@@ -377,10 +391,10 @@ func TestInstallDebianAddsMySQLRepoOtherwise(t *testing.T) {
 }
 
 func TestInstallDebianRepoSeriesNames(t *testing.T) {
-	for series, name := range map[string]string{"8.4": "mysql-8.4-lts", "9": "mysql-innovation"} {
+	for series, name := range map[string]string{"8.0": "mysql-8.0", "8.4": "mysql-8.4-lts"} {
 		t.Run(series, func(t *testing.T) {
 			r := newInstallRig(t, ubuntuRelease)
-			r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
+			r.inst.outputs[aptPolicy] = policyWith("(none)")
 			r.inst.failOn = "debconf-set-selections"
 			if d := r.run(t, proto.InstallParams{Series: series}); d.OK {
 				t.Fatal("install succeeded with failing debconf-set-selections")
@@ -418,13 +432,10 @@ func rhelRig(t *testing.T, inst *testmysql.Instance) (*installRig, *recordingHos
 
 func TestInstallRHELSetsAuthSocket(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
-	version, series := instanceVersion(t, inst)
+	_, series := instanceVersion(t, inst)
 	r, rec := rhelRig(t, inst)
 
-	res := installResult(t, r.run(t, proto.InstallParams{Series: series}))
-	if res.Source != "mysql-repo" || res.Version != version {
-		t.Fatalf("result = %+v, want mysql-repo %s", res, version)
-	}
+	repoInstall(t, r, series)
 	release := "https://repo.mysql.com/mysql80-community-release-el9-5.noarch.rpm"
 	wantLines(t, r.log.get(), []string{
 		"download " + release,
@@ -495,7 +506,7 @@ func TestInstallRHEL8DisablesMySQLModule(t *testing.T) {
 }
 
 func TestInstallFailsWhenDownloadFails(t *testing.T) {
-	for _, tc := range []struct{ release, series string }{{ubuntuRelease, "8.4"}, {el9Release, "9"}} {
+	for _, tc := range []struct{ release, series string }{{ubuntuRelease, "8.4"}, {el9Release, "8.0"}} {
 		t.Run(tc.series, func(t *testing.T) {
 			r := newInstallRig(t, tc.release)
 			r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
@@ -555,7 +566,7 @@ func TestInstallRefusesWhenMySQLPresent(t *testing.T) {
 
 func TestInstallRejectsBadParams(t *testing.T) {
 	r := newInstallRig(t, ubuntuRelease)
-	for _, s := range []string{"", "5.7", "8.1", "10"} {
+	for _, s := range []string{"", "5.7", "8.1", "10", "9.0", "26.10"} {
 		resp := r.dispatch("mysql.install", proto.InstallParams{Series: s})
 		if resp.OK || resp.Error.Code != proto.CodeBadParams {
 			t.Fatalf("series %q: response = %+v, want bad params", s, resp)
@@ -728,12 +739,11 @@ func TestRealInstallerDownload(t *testing.T) {
 
 func TestInstallRHELKeepsInterimRootPassword(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
-	_, series := instanceVersion(t, inst)
 	r, rec := rhelRig(t, inst)
 	// Cancel the job right after the mysql client set the interim password.
 	rec.after = func() { r.runner.Cancel(<-r.started) }
 
-	if d := r.run(t, proto.InstallParams{Series: series}); d.OK {
+	if d := r.run(t, proto.InstallParams{Series: "8.0"}); d.OK {
 		t.Fatal("install succeeded although it was cancelled")
 	}
 	if len(rec.execs) != 1 {
@@ -763,18 +773,39 @@ func TestInstallRHELKeepsInterimRootPassword(t *testing.T) {
 	}
 }
 
-func TestInstallRHELInnovationSeries(t *testing.T) {
-	r := newInstallRig(t, el9Release)
-	r.inst.failOn = "systemctl"
-	r.run(t, proto.InstallParams{Series: "9"})
-	release := "https://repo.mysql.com/mysql84-community-release-el9-1.noarch.rpm"
-	wantLines(t, r.log.get(), []string{
-		"download " + release,
-		"dnf install -y " + filepath.Join(r.inst.dir, path.Base(release)),
-		"dnf install -y --disablerepo=mysql-8.4-lts-community --enablerepo=mysql-innovation-community mysql-community-server",
-		"query: " + unitFilesCmd,
-		"systemctl enable --now mysqld.service",
-	})
+// TestInstallNeverTakes97FromTheRepository: series 9.7 (and the "9" older
+// panels send) has no proven repository channel, so nothing is downloaded or
+// installed from MySQL's repository, the innovation channel included.
+func TestInstallNeverTakes97FromTheRepository(t *testing.T) {
+	want := "panel belum bisa memasang MySQL 9.7 dari repositori MySQL; pasang manual seri 9.7"
+	for name, release := range map[string]string{"ubuntu": ubuntuRelease, "el9": el9Release} {
+		for _, p := range []proto.InstallParams{{Series: "9.7"}, {Series: "9"}, {Series: "9", ExactVersion: "9.7.4"}} {
+			t.Run(name+" "+p.Series+" "+p.ExactVersion, func(t *testing.T) {
+				r := newInstallRig(t, release)
+				r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
+				if d := r.run(t, p); d.OK || d.Error != want {
+					t.Fatalf("done = %+v, want %q", d, want)
+				}
+				for _, l := range r.log.get() {
+					if strings.Contains(l, "download") || strings.Contains(l, "install") || strings.Contains(l, "debconf") {
+						t.Fatalf("commands = %q, want none that installs", r.log.get())
+					}
+				}
+			})
+		}
+	}
+}
+
+// A 9.x the panel names by its old series "9" is judged by its release line.
+func TestInstallSeries9OfAnotherReleaseLineIsRefused(t *testing.T) {
+	r := newInstallRig(t, ubuntuRelease)
+	resp := r.dispatch("mysql.install", proto.InstallParams{Series: "9", ExactVersion: "9.1.0"})
+	if resp.OK || resp.Error.Code != proto.CodeBadParams || !strings.Contains(resp.Error.Message, `"9.1"`) {
+		t.Fatalf("response = %+v, want bad params naming 9.1", resp)
+	}
+	if got := r.log.get(); len(got) != 0 {
+		t.Fatalf("commands = %q, want none", got)
+	}
 }
 
 func TestInstallRefusesUnsupportedRHEL(t *testing.T) {

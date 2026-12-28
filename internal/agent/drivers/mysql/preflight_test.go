@@ -467,13 +467,19 @@ func TestPreflightReplicaMethodDumpWhenSubset(t *testing.T) {
 		t.Errorf("subset: Method = %q, want dump", res.Method)
 	}
 
-	// Before 8.0.37 CLONE needs the same patch release on both sides.
+	// Before 8.0.37 CLONE needs the same patch release on both sides; no
+	// later series asks for more than the same series.
+	_, series := instanceVersion(t, inst)
 	old := p
+	want, method := proto.CheckWarn, "dump"
 	old.PeerVersion = "8.0.36"
+	if series != "8.0" {
+		old.PeerVersion, want, method = series+".0", proto.CheckOK, "clone"
+	}
 	res := callPreflight(t, inst.Host(), old)
-	wantCheck(t, res, "clone_patch", proto.CheckWarn)
-	if res.Method != "dump" {
-		t.Errorf("patch mismatch: Method = %q, want dump", res.Method)
+	wantCheck(t, res, "clone_patch", want)
+	if res.Method != method {
+		t.Errorf("master %s: Method = %q, want %s", old.PeerVersion, res.Method, method)
 	}
 
 	other := p
@@ -619,6 +625,37 @@ func TestPreflightDiskCountsReclaim(t *testing.T) {
 	q := proto.PreflightParams{Role: "replica", PeerHost: "10.0.0.1", PeerPort: 3306, PeerVersion: "8.0.46",
 		PeerDataBytes: 10 * gib, Resync: true, ReclaimBytes: 10}
 	wantCheck(t, mysql.EvaluatePreflight(q, f), "disk", proto.CheckOK)
+}
+
+// TestPreflightSeriesIsTheReleaseLine: a replica is refused a master of
+// another release line, 9.0 beside 9.7 included; another patch of the same
+// line passes.
+func TestPreflightSeriesIsTheReleaseLine(t *testing.T) {
+	for _, tc := range []struct {
+		local, peer string
+		same        bool
+	}{
+		{"9.7.4", "9.0.1", false},
+		{"9.0.1", "9.7.4", false},
+		{"9.7.4", "8.0.46", false},
+		{"8.0.46", "9.7.4", false},
+		{"9.7.4", "9.7.0", true},
+		{"8.0.46", "8.0.36", true},
+	} {
+		f := mysql.PreflightFacts{Status: proto.MySQLStatus{Version: tc.local, DataDir: "/var/lib/mysql"}, DiskFree: 100 * gib}
+		res := mysql.EvaluatePreflight(proto.PreflightParams{Role: "replica", PeerHost: "10.0.0.1", PeerPort: 3306,
+			PeerVersion: tc.peer}, f)
+		want := proto.CheckFail
+		if tc.same {
+			want = proto.CheckOK
+		}
+		if c := check(t, res, "same_series"); c.Status != want {
+			t.Errorf("master %s, replica %s: same_series = %s (%s), want %s", tc.peer, tc.local, c.Status, c.Detail, want)
+		}
+		if !tc.same && res.Method != "" {
+			t.Errorf("master %s, replica %s: Method = %q, want none", tc.peer, tc.local, res.Method)
+		}
+	}
 }
 
 func TestPreflightRejectsMariaDBVersion(t *testing.T) {

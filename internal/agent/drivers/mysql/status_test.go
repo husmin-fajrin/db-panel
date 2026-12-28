@@ -30,8 +30,9 @@ func TestStatusAgainstInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(st.Version, "8.") || st.Series == "" {
-		t.Errorf("Version = %q, Series = %q", st.Version, st.Series)
+	if version, series := instanceVersion(t, inst); st.Version != version || st.Series != series ||
+		!strings.HasPrefix(st.Version, st.Series+".") || !st.Tested() {
+		t.Errorf("Version = %q, Series = %q, Tested = %v; want %s (%s), tested", st.Version, st.Series, st.Tested(), version, series)
 	}
 	if st.ServerID != 4242 {
 		t.Errorf("ServerID = %d, want 4242", st.ServerID)

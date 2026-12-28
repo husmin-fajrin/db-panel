@@ -17,6 +17,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 	"github.com/husmin-fajrin/db-panel/internal/version"
 )
@@ -63,7 +64,12 @@ func TestSnapshotMaster(t *testing.T) {
 	if !s.MySQLOK || s.MySQLError != "" {
 		t.Fatalf("MySQLOK=%v MySQLError=%q", s.MySQLOK, s.MySQLError)
 	}
-	if !strings.HasPrefix(s.Version, "8.") || s.ServerUUID == "" || s.UptimeSec < 0 {
+	// On root's one connection: another would count as a monitor's.
+	var served string
+	if err := root.QueryRow("SELECT @@version").Scan(&served); err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != served || !mysqlversion.IsTested(s.Version) || s.ServerUUID == "" || s.UptimeSec < 0 {
 		t.Errorf("Version=%q ServerUUID=%q UptimeSec=%d", s.Version, s.ServerUUID, s.UptimeSec)
 	}
 	if s.MaxConnections <= 0 || s.ThreadsConnected < 1 || s.ThreadsRunning < 1 {

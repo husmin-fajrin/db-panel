@@ -92,7 +92,7 @@ func TestConnectSavesAndLists(t *testing.T) {
 	if res.Account != "root@localhost" {
 		t.Errorf("Account = %q", res.Account)
 	}
-	if !strings.HasPrefix(res.Status.Version, "8.") || res.Status.Series == "" {
+	if version, series := instanceVersion(t, inst); res.Status.Version != version || res.Status.Series != series || !res.Status.Tested() {
 		t.Errorf("Status = %+v", res.Status)
 	}
 	if len(res.MissingGrants) != 0 {
@@ -202,7 +202,7 @@ func TestConnectReportsMissingGrants(t *testing.T) {
 	if res.Account != "limited@%" {
 		t.Errorf("Account = %q", res.Account)
 	}
-	if !strings.HasPrefix(res.Status.Version, "8.") {
+	if version, _ := instanceVersion(t, inst); res.Status.Version != version || !res.Status.Tested() {
 		t.Errorf("Status.Version = %q: a limited account should still report the version", res.Status.Version)
 	}
 	want := []string{

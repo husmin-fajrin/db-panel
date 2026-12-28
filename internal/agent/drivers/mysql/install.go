@@ -23,6 +23,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -49,10 +50,6 @@ const (
 	defaultAptConfig = "https://repo.mysql.com/mysql-apt-config_0.8.33-1_all.deb"
 	rpmReleaseBase   = "https://repo.mysql.com/"
 
-	// dnf repositories of mysql84-community-release.
-	ltsRepo        = "mysql-8.4-lts-community"
-	innovationRepo = "mysql-innovation-community"
-
 	downloadTimeout  = 10 * time.Minute
 	maxDownloadBytes = 64 << 20 // the repository packages are a few dozen KB
 	maxRedirects     = 10
@@ -64,23 +61,22 @@ const (
 var installCancelWait = 30 * time.Second
 
 // installSeries maps each series mysql.install offers to the server choice
-// of mysql-apt-config (as of mysql-apt-config 0.8.33).
+// of mysql-apt-config (as of mysql-apt-config 0.8.33). "" is a series with no
+// proven channel in MySQL's repository (apt or dnf): 9.7 is installed only
+// from the distribution. The "mysql-innovation" channel is not it (it carries
+// the newest innovation release).
 var installSeries = map[string]string{
 	"8.0": "mysql-8.0",
 	"8.4": "mysql-8.4-lts",
-	"9":   "mysql-innovation",
+	"9.7": "",
 }
 
 // rpmReleases is the dnf release package per series and EL major release.
-// The innovation series has no release package of its own: it is a
-// repository of mysql84-community-release. The "-1" packages of 8.0 carry
-// the GPG key that expired in 2023.
+// The "-1" packages of 8.0 carry the GPG key that expired in 2023.
 // verify against https://dev.mysql.com/downloads/repo/yum/ before release
 var rpmReleases = map[string]map[string]string{
 	"8.0": {"8": "mysql80-community-release-el8-9.noarch.rpm", "9": "mysql80-community-release-el9-5.noarch.rpm"},
 	"8.4": {"8": "mysql84-community-release-el8-1.noarch.rpm", "9": "mysql84-community-release-el9-1.noarch.rpm",
-		"10": "mysql84-community-release-el10-1.noarch.rpm"},
-	"9": {"8": "mysql84-community-release-el8-1.noarch.rpm", "9": "mysql84-community-release-el9-1.noarch.rpm",
 		"10": "mysql84-community-release-el10-1.noarch.rpm"},
 }
 
@@ -131,8 +127,17 @@ func (d *Driver) registerInstall(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
 		p.Series, p.ExactVersion = strings.TrimSpace(p.Series), strings.TrimSpace(p.ExactVersion)
+		// An older panel, or a master behind an older agent, names every 9.x
+		// "9": the master's version tells its release line.
+		if p.Series == "9" {
+			p.Series = "9.7"
+			if s := mysqlversion.Series(p.ExactVersion); s != "" {
+				p.Series = s
+			}
+		}
 		if _, ok := installSeries[p.Series]; !ok {
-			return nil, &commands.ParamError{Msg: fmt.Sprintf("seri MySQL harus 8.0, 8.4 atau 9, bukan %q", p.Series)}
+			return nil, &commands.ParamError{Msg: fmt.Sprintf(
+				"seri MySQL harus 8.0, 8.4 atau 9.7, bukan %q; seri lain pasang manual", p.Series)}
 		}
 		if err := d.allow("mysql.install", p); err != nil {
 			return nil, err
@@ -287,6 +292,9 @@ func (s *installSteps) debian() (string, error) {
 		return sourceDistro, s.run(nil, aptEnv, "apt-get", "install", "-y", "mysql-server")
 	}
 
+	if installSeries[s.series] == "" {
+		return "", noRepoChannel(s.series)
+	}
 	pkgURL, err := packageURL(envAptConfig, defaultAptConfig, ".deb")
 	if err != nil {
 		return "", err
@@ -320,6 +328,9 @@ func (s *installSteps) rhel() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if installSeries[s.series] == "" {
+		return "", noRepoChannel(s.series)
+	}
 	release, ok := rpmReleases[s.series][major]
 	if !ok {
 		return "", fmt.Errorf("MySQL seri %s tidak tersedia untuk EL%s; pilih seri lain atau pasang manual", s.series, major)
@@ -346,13 +357,13 @@ func (s *installSteps) rhel() (string, error) {
 			return "", err
 		}
 	}
-	args := []string{"install", "-y", "mysql-community-server"}
-	if s.series == "9" {
-		// The enable lasts this one transaction: a later dnf upgrade does
-		// not follow 9.x (accepted for v1).
-		args = []string{"install", "-y", "--disablerepo=" + ltsRepo, "--enablerepo=" + innovationRepo, "mysql-community-server"}
-	}
-	return sourceRepo, s.run(nil, nil, "dnf", args...)
+	return sourceRepo, s.run(nil, nil, "dnf", "install", "-y", "mysql-community-server")
+}
+
+// noRepoChannel refuses a series installSeries has no repository channel for,
+// before anything from MySQL's repository is fetched.
+func noRepoChannel(series string) error {
+	return fmt.Errorf("panel belum bisa memasang MySQL %s dari repositori MySQL; pasang manual seri %s", series, series)
 }
 
 // aptCandidate is the version apt would install for mysql-server; "" when

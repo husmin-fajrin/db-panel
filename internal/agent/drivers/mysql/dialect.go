@@ -2,9 +2,8 @@ package mysql
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
-	"strings"
+
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 )
 
 // ErrUnsupported is returned by ParseVersion for anything but Oracle MySQL
@@ -15,37 +14,16 @@ var ErrUnsupported = errors.New("versi MySQL tidak didukung (butuh Oracle MySQL 
 type Dialect struct {
 	Version             string
 	Major, Minor, Patch int
-	Series              string // "8.0", "8.4" (8.x innovation: "8.<minor>"), "9" for 9.x and later
+	Series              string // the release line "<major>.<minor>"
 }
 
 // ParseVersion parses @@version, e.g. "8.0.46-0ubuntu0.24.04.4".
 func ParseVersion(v string) (Dialect, error) {
-	if strings.Contains(strings.ToLower(v), "mariadb") {
+	major, minor, patch, ok := mysqlversion.Parse(v)
+	if !ok {
 		return Dialect{}, ErrUnsupported
 	}
-	num, _, _ := strings.Cut(v, "-")
-	parts := strings.Split(num, ".")
-	if len(parts) != 3 {
-		return Dialect{}, ErrUnsupported
-	}
-	var n [3]int
-	for i, p := range parts {
-		x, err := strconv.Atoi(p)
-		if err != nil || x < 0 {
-			return Dialect{}, ErrUnsupported
-		}
-		n[i] = x
-	}
-	d := Dialect{Version: v, Major: n[0], Minor: n[1], Patch: n[2]}
-	switch {
-	case d.Major < 8, d.Major == 8 && d.Minor == 0 && d.Patch < 26:
-		return Dialect{}, ErrUnsupported
-	case d.Major == 8:
-		d.Series = fmt.Sprintf("8.%d", d.Minor)
-	default:
-		d.Series = strconv.Itoa(d.Major)
-	}
-	return d, nil
+	return Dialect{Version: v, Major: major, Minor: minor, Patch: patch, Series: mysqlversion.Series(v)}, nil
 }
 
 // ResetBinaryLogs is the statement that clears binary logs and GTID history:
@@ -65,5 +43,5 @@ func (d Dialect) CloneNeedsExactPatch() bool {
 }
 
 // SameSeries reports whether d and o can replicate and clone between each
-// other (8.0/8.0, 8.4/8.4, 9/9).
+// other: only within one release line (8.0/8.0, 9.7/9.7; 9.0 and 9.7 differ).
 func (d Dialect) SameSeries(o Dialect) bool { return d.Series != "" && d.Series == o.Series }

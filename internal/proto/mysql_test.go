@@ -71,3 +71,28 @@ func TestStatusFieldsAbsentDecodeAsNil(t *testing.T) {
 		}
 	}
 }
+
+// TestMySQLStatusFromOlderAgentIsUntested: an agent that does not report
+// version_tested reads as untested, even for a version the list holds.
+func TestMySQLStatusFromOlderAgentIsUntested(t *testing.T) {
+	var old proto.MySQLStatus
+	if err := json.Unmarshal([]byte(`{"version":"8.0.46","series":"8.0"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.VersionTested != nil || old.Tested() {
+		t.Errorf("older agent: VersionTested = %v, Tested = %v; want nil, false", old.VersionTested, old.Tested())
+	}
+	for _, v := range []bool{true, false} {
+		b, err := json.Marshal(proto.MySQLStatus{Version: "8.0.46", VersionTested: &v})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got proto.MySQLStatus
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.VersionTested == nil || got.Tested() != v {
+			t.Errorf("%s: Tested = %v, want %v", b, got.Tested(), v)
+		}
+	}
+}

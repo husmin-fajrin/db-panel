@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"strings"
 	"testing"
@@ -126,13 +127,24 @@ func TestGTIDHasUUID(t *testing.T) {
 func TestReadPeerRequiresTLS(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"tls-version=", "admin-tls-version="}})
 	db := rootDB(t, inst)
-	execAll(t, db, "CREATE USER 'peer'@'%' IDENTIFIED WITH mysql_native_password BY "+sqlLiteral(replPassword))
-	var ssl string
-	if err := db.QueryRow("SELECT @@global.have_ssl").Scan(&ssl); err != nil {
+	execAll(t, db, "CREATE USER 'peer'@'%' IDENTIFIED WITH caching_sha2_password BY "+sqlLiteral(replPassword))
+	// The account itself gets in without TLS, so only the TLS requirement
+	// can keep ReadPeer out.
+	plain, err := sql.Open("mysql", mysql.DSN(proto.ConnectParams{User: "peer", Password: replPassword, Host: "127.0.0.1", Port: inst.Port}, ""))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if ssl == "YES" {
-		t.Fatalf("server still offers TLS (have_ssl=%s)", ssl)
+	defer plain.Close()
+	if err := plain.Ping(); err != nil {
+		t.Fatalf("plain login of peer: %v", err)
+	}
+	// have_ssl is gone in newer releases; this table is in both.
+	var ssl string
+	if err := db.QueryRow("SELECT value FROM performance_schema.tls_channel_status WHERE channel = 'mysql_main' AND property = 'Enabled'").Scan(&ssl); err != nil {
+		t.Fatal(err)
+	}
+	if ssl != "No" {
+		t.Fatalf("server still offers TLS (Enabled=%s)", ssl)
 	}
 	c := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword,
 		Verify: true, SSLCA: testmysql.PanelCAFile(t, inst.Layout())}

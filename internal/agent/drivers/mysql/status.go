@@ -110,7 +110,7 @@ func (d *Driver) promoteProof() (string, *bool) {
 func Status(ctx context.Context, db *sql.DB) (proto.MySQLStatus, error) {
 	var st proto.MySQLStatus
 	vars, err := nameValues(ctx, db, `SHOW GLOBAL VARIABLES WHERE Variable_name IN
-		('version', 'server_id', 'server_uuid', 'log_bin', 'gtid_mode', 'enforce_gtid_consistency', 'binlog_format',
+		('version', 'version_comment', 'server_id', 'server_uuid', 'log_bin', 'gtid_mode', 'enforce_gtid_consistency', 'binlog_format',
 		 'read_only', 'super_read_only', 'datadir', 'socket', 'port', 'bind_address', 'have_ssl', 'tls_version',
 		 'lower_case_table_names')`)
 	if err != nil {
@@ -120,6 +120,8 @@ func Status(ctx context.Context, db *sql.DB) (proto.MySQLStatus, error) {
 	if d, err := ParseVersion(st.Version); err == nil {
 		st.Series = d.Series
 	}
+	tested := versionTested(st.Version, vars["version_comment"])
+	st.VersionTested = &tested
 	if id, err := strconv.ParseUint(vars["server_id"], 10, 32); err == nil {
 		st.ServerID = uint32(id)
 	}

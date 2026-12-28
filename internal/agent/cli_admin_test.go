@@ -132,7 +132,20 @@ func (r *dropRig) driver(cmd string, params any) proto.Response {
 // binlogPos is the server's binary log file and position.
 func (r *dropRig) binlogPos() string {
 	r.t.Helper()
-	rows, err := r.db().Query("SHOW MASTER STATUS")
+	var version string
+	if err := r.db().QueryRow("SELECT @@version").Scan(&version); err != nil {
+		r.t.Fatal(err)
+	}
+	d, err := mysql.ParseVersion(version)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	// SHOW MASTER STATUS was renamed in 8.2 and removed in 8.4.
+	query := "SHOW BINARY LOG STATUS"
+	if d.Major == 8 && d.Minor < 2 {
+		query = "SHOW MASTER STATUS"
+	}
+	rows, err := r.db().Query(query)
 	if err != nil {
 		r.t.Fatal(err)
 	}

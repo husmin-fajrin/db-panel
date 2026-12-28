@@ -30,7 +30,7 @@ type ConnectResult struct {
 // MySQLStatus is a snapshot of a MySQL server's replication-relevant state.
 type MySQLStatus struct {
 	Version           string         `json:"version"`
-	Series            string         `json:"series"` // "8.0" | "8.4" | "9"; "" when the version is unsupported
+	Series            string         `json:"series"` // "8.0", "9.7", otherwise "<major>.<minor>"; "" when the version is unsupported
 	ServerID          uint32         `json:"server_id"`
 	ServerUUID        string         `json:"server_uuid"`
 	LogBin            bool           `json:"log_bin"`
@@ -113,7 +113,14 @@ type MySQLStatus struct {
 	// BACKUP) on this server. nil: not reported (an older agent); a newer
 	// agent always sends it.
 	BackupLock *BackupLock `json:"backup_lock,omitempty"`
+	// VersionTested says whether this is an Oracle MySQL of a tested series;
+	// nil from an agent that does not report it. Read it through Tested.
+	VersionTested *bool `json:"version_tested,omitempty"`
 }
+
+// Tested reports whether the server is known to run a tested version;
+// unknown is not tested.
+func (s MySQLStatus) Tested() bool { return s.VersionTested != nil && *s.VersionTested }
 
 // BackupLock is MySQLStatus.BackupLock. Unread or Unseen not empty means
 // the lock could not be checked (never "none"): the other fields say nothing
@@ -446,7 +453,7 @@ type StartUntilParams struct {
 
 // InstallParams are the parameters of mysql.install.
 type InstallParams struct {
-	Series string `json:"series"` // "8.0" | "8.4" | "9"
+	Series string `json:"series"` // "8.0" | "8.4" | "9.7"; older panels send "9"
 	// ExactVersion is the version the panel expects; a different one is
 	// only a warning in the job log.
 	ExactVersion string `json:"exact_version,omitempty"`

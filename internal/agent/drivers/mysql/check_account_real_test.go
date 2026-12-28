@@ -439,7 +439,19 @@ func TestCheckAccountCapturedStoredHash(t *testing.T) {
 	db := rootDB(t, inst)
 	execAll(t, db, "CREATE USER ''@'localhost'")
 	r := newPinRig(t, inst.Host(), pinDir(t, "", ""))
-	for _, plugin := range []string{"caching_sha2_password", "mysql_native_password", "sha256_password"} {
+	plugins := []string{"caching_sha2_password", "sha256_password"}
+	// MySQL 9 removed mysql_native_password; where it is loaded it stays
+	// covered.
+	var native int
+	if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name = 'mysql_native_password' AND plugin_status = 'ACTIVE'").Scan(&native); err != nil {
+		t.Fatal(err)
+	}
+	if native > 0 {
+		plugins = append(plugins, "mysql_native_password")
+	} else if v, series := instanceVersion(t, inst); series == "8.0" {
+		t.Fatalf("MySQL %s without mysql_native_password", v)
+	}
+	for _, plugin := range plugins {
 		for _, password := range []string{"a", "rahasia-satu", "K7m2Qp9xR4vT8wY1zB5nC3dF", strings.Repeat("x", 80)} {
 			execAll(t, db, "DROP USER IF EXISTS 'dbpanel_cek'@'%'",
 				"CREATE USER 'dbpanel_cek'@'%' IDENTIFIED WITH "+plugin+" BY '"+password+"' REQUIRE SSL")

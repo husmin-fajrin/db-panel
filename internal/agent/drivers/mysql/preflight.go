@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/mysqlversion"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -449,6 +450,13 @@ func supportedVersion(version, comment string) (Dialect, error) {
 		return Dialect{}, ErrUnsupported
 	}
 	return ParseVersion(version)
+}
+
+// versionTested reports whether the server is Oracle MySQL of a tested
+// series: a fork that carries such a version number is not.
+func versionTested(version, comment string) bool {
+	_, err := supportedVersion(version, comment)
+	return err == nil && mysqlversion.IsTested(version)
 }
 
 // peerVersions is how this server's version and identity compare with the
