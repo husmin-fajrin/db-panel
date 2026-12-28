@@ -1658,6 +1658,7 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		// came back).
 		r.log.Warn("quarantined server: agent account grants", "server_id", oldID, "note", res.GrantsNote)
 	}
+	r.tellGrants(oldID, res.GrantsNote)
 	r.markQuarantine(promID, oldID, false, "", &tried, false, res.Recorded)
 	r.log.Info("old master quarantined", "server_id", oldID, "new_master", newID)
 	return res, nil

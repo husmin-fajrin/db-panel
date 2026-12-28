@@ -585,6 +585,9 @@ func (r *Runner) requarantine(ctx context.Context, serverID int64, prom store.Pr
 	if err == nil && res.Recorded {
 		r.noteRecorded(prom.ID, serverID)
 	}
+	if err == nil {
+		r.tellGrants(serverID, res.GrantsNote)
+	}
 	return res, err
 }
 

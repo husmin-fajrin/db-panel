@@ -96,6 +96,9 @@ var kindNames = map[string]string{
 
 	// P746.
 	monitor.KindVersionUntested: "versi MySQL belum diuji",
+
+	// P921.
+	monitor.KindQuarantineGrants: "hak akun MySQL master lama",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;

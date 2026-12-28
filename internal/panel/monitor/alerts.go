@@ -91,7 +91,8 @@ func AllKinds() []string {
 		KindPromoteCutover, KindPromotePartial, KindReplicaNeedsRepoint, KindReplicaNeedsRebuild,
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
-		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested}
+		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested,
+		KindQuarantineGrants}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);

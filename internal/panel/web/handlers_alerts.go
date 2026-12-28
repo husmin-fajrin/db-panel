@@ -26,7 +26,8 @@ var alertKindLabels = map[string]string{
 	monitor.KindMasterDown:          "Master diduga tumbang",
 	monitor.KindMySQLUnreachable:    "MySQL tidak terjangkau",
 	monitor.KindMySQLRefused:        "Agent tidak masuk ke MySQL",
-	monitor.KindVersionUntested:     "Versi MySQL belum diuji", // P746
+	monitor.KindVersionUntested:     "Versi MySQL belum diuji",    // P746
+	monitor.KindQuarantineGrants:    "Hak akun MySQL master lama", // P921
 	monitor.KindAgentOffline:        "Agent offline",
 	monitor.KindDiskWarn:            "Disk hampir penuh",
 	monitor.KindDiskCrit:            "Disk kritis",

@@ -906,7 +906,9 @@ func (m *Monitor) lateEventMessage(serverID int64) string {
 // or reassigned); for late of a quarantined server, by lateCloseReason:
 // "Periksa data tertinggal" stored a result after the alert opened, no
 // topology names it any more, or a rebuild began its copy (the last two
-// not while its latest late entry is unverified). The caller holds mu.
+// not while its latest late entry is unverified). quarantine_grants ends
+// here once the server is neither quarantined nor a master (rebuilt,
+// unassigned or removed). The caller holds mu.
 func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 	open, err := m.st.ListOpenAlerts()
 	if err != nil {
@@ -916,7 +918,7 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 	var ups []alertUpdate
 	for _, a := range open {
 		if a.Kind != KindMasterStartLate && a.Kind != KindMasterStartBypassed && a.Kind != KindMasterStartBlocked &&
-			a.Kind != KindMasterReturned {
+			a.Kind != KindMasterReturned && a.Kind != KindQuarantineGrants {
 			continue
 		}
 		s, ok := m.servers[a.ServerID]
@@ -925,6 +927,12 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 		}
 		reason := ""
 		switch {
+		case a.Kind == KindQuarantineGrants:
+			// Not by "not quarantined": a planned promote quarantines the old
+			// master while the panel still records it as master.
+			if s.role != store.RoleQuarantined && s.role != store.RoleMaster {
+				reason = notQuarantinedReason
+			}
 		case s.role != store.RoleQuarantined:
 			reason = notQuarantinedReason
 		case a.Kind == KindMasterReturned:

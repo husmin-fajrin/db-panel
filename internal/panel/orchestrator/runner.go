@@ -495,6 +495,9 @@ func (r *Runner) inventoryCallChecked(ctx context.Context, serverID int64, cmd s
 	if err != nil {
 		return res, cut, err
 	}
+	if len(res.MissingGrants) == 0 {
+		r.tellGrants(serverID, "")
+	}
 	r.d.Publish("mysql_inventory", map[string]any{"id": serverID})
 	return res, cut, nil
 }

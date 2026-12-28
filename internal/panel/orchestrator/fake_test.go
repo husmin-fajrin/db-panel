@@ -381,6 +381,8 @@ type fakeAlerts struct {
 	returned []string
 	// forgotten holds the servers of Forget calls.
 	forgotten []int64
+	// grants holds the messages of QuarantineGrants calls, "" included.
+	grants []string
 	// onEnded, when set, runs after a JobEnded call is recorded, outside
 	// the lock.
 	onEnded func(serverID int64, jobID string)
@@ -393,6 +395,24 @@ func (a *fakeAlerts) OldMasterReturned(serverID int64, msg string) {
 	if a.st != nil {
 		// As the Monitor keeps it: one open alert per server.
 		_, _ = a.st.OpenAlert(store.Alert{Kind: monitor.KindMasterReturned, ServerID: serverID, OpenedAt: time.Now(),
+			Message: msg})
+	}
+}
+
+func (a *fakeAlerts) QuarantineGrants(serverID int64, msg string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.grants = append(a.grants, msg)
+	if a.st == nil {
+		return
+	}
+	// As the Monitor keeps it: one open alert per server, "" closes it.
+	open, err := a.st.GetOpenAlert(monitor.KindQuarantineGrants, serverID)
+	switch {
+	case msg == "" && err == nil:
+		_ = a.st.CloseAlert(open.ID, time.Now())
+	case msg != "" && err != nil:
+		_, _ = a.st.OpenAlert(store.Alert{Kind: monitor.KindQuarantineGrants, ServerID: serverID, OpenedAt: time.Now(),
 			Message: msg})
 	}
 }
