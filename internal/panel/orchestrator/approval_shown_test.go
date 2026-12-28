@@ -1,9 +1,11 @@
 package orchestrator
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
@@ -29,7 +31,7 @@ var shownCases = []struct {
 	{name: "foreign source", kind: KindCreateReplica,
 		params: `{"wait_reason":"foreign_source","wipe_hash":"h1"}`, message: "dari 10.0.0.7",
 		later: `{"wait_reason":"foreign_source","wipe_hash":"h2"}`, laterMessage: "dari 10.0.0.8"},
-	{name: "clone, another method state", kind: KindCreateReplica,
+	{name: "clone became reconnect", kind: KindCreateReplica,
 		params: `{"wait_reason":"clone"}`, message: "CLONE",
 		later: `{"wait_reason":"reconnect","admin_replaced":true}`, laterMessage: "hubungkan ulang"},
 	{name: "reconnect", kind: KindCreateReplica,
@@ -83,13 +85,10 @@ func TestApproveRefusesWhatTheFormDidNotShow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var a, b any
-			json.Unmarshal([]byte(after.ParamsJSON), &a)
 			want := tc.later
 			if want == "" {
 				want = tc.params
 			}
-			json.Unmarshal([]byte(want), &b)
 			if after.Status != store.JobWaiting || after.ParamsJSON != want {
 				t.Fatalf("job = %s %s, want it untouched", after.Status, after.ParamsJSON)
 			}
@@ -100,28 +99,127 @@ func TestApproveRefusesWhatTheFormDidNotShow(t *testing.T) {
 	}
 }
 
-// TestQueuedApprovalDropsAChangedRequest: an approval that reaches the job's
-// goroutine after the request changed (a re-check ran in between) approves
-// nothing.
-func TestQueuedApprovalDropsAChangedRequest(t *testing.T) {
+// queuedApproval is a prepare_master job waiting at "Mulai ulang MySQL"
+// whose goroutine is still live, so Approve queues behind it.
+func queuedApproval(t *testing.T) (*env, *fakeAgent, *liveJob, chan error) {
+	t.Helper()
+	const step = 3
 	e := newEnv(t)
 	fa := e.connectedMaster("db-x")
 	if err := e.st.CreateJob(store.Job{ID: "j", Kind: KindPrepareMaster, ServerID: fa.id,
 		ParamsJSON: `{"wait_reason":"restart","needs_restart":true}`, CreatedAt: e.r.now()}, prepareMasterStepNames()); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.UpdateJob("j", store.JobWaiting, 2, "", e.r.now()); err != nil {
+	if err := e.st.UpdateJob("j", store.JobWaiting, step, "", e.r.now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.r.launch("j", action{kind: actApprove, step: 2, shown: "an earlier request"}); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	lj := &liveJob{id: "j", ctx: ctx, cancel: cancel, notify: make(chan struct{}, 1)}
+	e.r.mu.Lock()
+	e.r.live["j"] = lj
+	e.r.mu.Unlock()
+	t.Cleanup(func() {
+		cancel()
+		e.r.mu.Lock()
+		delete(e.r.live, "j")
+		e.r.mu.Unlock()
+	})
+	return e, fa, lj, make(chan error, 1)
+}
+
+// takePending waits for the queued action and takes it, as the job's
+// goroutine does.
+func takePending(t *testing.T, r *Runner, lj *liveJob) action {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		p := lj.pending
+		lj.pending = nil
+		r.mu.Unlock()
+		if p != nil {
+			return *p
+		}
+	}
+	t.Fatal("no queued action")
+	return action{}
+}
+
+func jobLogHas(t *testing.T, e *env, want string) bool {
+	t.Helper()
+	lines, err := e.st.JobLog("j", 0, 100)
+	if err != nil {
 		t.Fatal(err)
 	}
-	e.waitIdle("j")
+	for _, l := range lines {
+		if strings.Contains(l.Message, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestQueuedApprovalDropsAChangedRequest: an approval that reaches the job's
+// goroutine after the request changed (a re-check ran in between) approves
+// nothing, is refused to its caller and is said in the job log.
+func TestQueuedApprovalDropsAChangedRequest(t *testing.T) {
+	e, fa, lj, res := queuedApproval(t)
+	go func() { res <- approveShown(e.r, "j", JobAck{Confirmed: true}) }()
+	act := takePending(t, e.r, lj)
+	if err := e.st.SetJobParams("j", `{"wait_reason":"restart","needs_restart":true,"restart_reasons":["bind_address"]}`); err != nil {
+		t.Fatal(err)
+	}
+	e.r.execute(lj, act)
+	if err := <-res; !errors.Is(err, ErrApprovalStale) {
+		t.Fatalf("Approve = %v, want ErrApprovalStale", err)
+	}
 	j, _, err := e.st.GetJob("j")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if j.Status != store.JobWaiting || fa.count("mysql.restart") != 0 {
 		t.Fatalf("job %s, %d restarts", j.Status, fa.count("mysql.restart"))
+	}
+	if !jobLogHas(t, e, "Persetujuan tidak dipakai") {
+		t.Fatal("the job log does not say the approval was not used")
+	}
+}
+
+// TestQueuedApprovalNotTakenIsWithdrawn: while the running step goes on,
+// Approve gives up, leaves nothing queued and does not report success.
+func TestQueuedApprovalNotTakenIsWithdrawn(t *testing.T) {
+	e, _, lj, _ := queuedApproval(t)
+	e.r.approveWait = 10 * time.Millisecond
+	if err := approveShown(e.r, "j", JobAck{Confirmed: true}); !errors.Is(err, errBusy) {
+		t.Fatalf("Approve = %v, want errBusy", err)
+	}
+	e.r.mu.Lock()
+	p := lj.pending
+	e.r.mu.Unlock()
+	if p != nil {
+		t.Fatal("the approval is still queued")
+	}
+	if !jobLogHas(t, e, "Persetujuan tidak dipakai") {
+		t.Fatal("the job log does not say the approval was not used")
+	}
+}
+
+// TestQueuedApprovalReplacedByCancel: a Cancel that takes the queued
+// approval's place is what its caller hears.
+func TestQueuedApprovalReplacedByCancel(t *testing.T) {
+	e, _, lj, res := queuedApproval(t)
+	go func() { res <- approveShown(e.r, "j", JobAck{Confirmed: true}) }()
+	for queued := false; !queued; time.Sleep(time.Millisecond) {
+		e.r.mu.Lock()
+		queued = lj.pending != nil
+		e.r.mu.Unlock()
+	}
+	if err := e.r.Cancel("j"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-res; !errors.Is(err, errCanceling) {
+		t.Fatalf("Approve = %v, want errCanceling", err)
+	}
+	if !jobLogHas(t, e, "Persetujuan tidak dipakai") {
+		t.Fatal("the job log does not say the approval was not used")
 	}
 }

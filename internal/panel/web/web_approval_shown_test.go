@@ -12,8 +12,9 @@ import (
 )
 
 // P753.
-const msgApprovalStale = "Permintaan persetujuan pekerjaan ini sudah berubah sejak halaman dibuka, jadi tidak ada yang disetujui. " +
-	"Baca permintaan yang sekarang di halaman pekerjaan ini (muat ulang halaman bila perlu), lalu setujui lagi bila sesuai."
+const msgApprovalStale = "Tidak ada yang disetujui: permintaan persetujuan pekerjaan ini sudah berubah sejak halaman Anda dibuka, " +
+	"atau halaman itu dibuka sebelum panel diperbarui. Halaman yang tampil sekarang memuat keadaan terbaru: " +
+	"baca permintaannya, lalu setujui dari halaman ini bila sesuai dan tombol Setujui masih ada."
 
 var reApprovalField = regexp.MustCompile(`<input type="hidden" name="approval" value="([0-9a-f]{64})"`)
 

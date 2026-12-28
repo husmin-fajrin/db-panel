@@ -264,6 +264,8 @@ type Runner struct {
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)
+	// approveWait, when set (tests), replaces approveWait.
+	approveWait time.Duration
 	// notSentStore replaces Store.MarkPromoteNotSent when set (tests).
 	notSentStore func(id, oldParams, params string, promotionID int64) error
 	// failSentStore replaces Store.FailSentPromote when set (tests).
@@ -633,6 +635,16 @@ type action struct {
 	step int
 	// shown: the request an approval was given to (ApprovalFingerprint).
 	shown string
+	// done, of an approval, receives whether it was used; Approve waits
+	// for it. Buffered, answered once.
+	done chan error
+}
+
+// answer tells whoever waits for act whether it was used (nil) or why not.
+func (a action) answer(err error) {
+	if a.done != nil {
+		a.done <- err
+	}
 }
 
 // liveJob is a job that has a goroutine.
@@ -769,6 +781,9 @@ func (r *Runner) launch(id string, act action) error {
 		if act.kind == actCancel {
 			lj.userCanceled.Store(true)
 			lj.cancel()
+			if lj.pending != nil {
+				lj.pending.answer(errCanceling)
+			}
 			lj.pending = &act
 			return nil
 		}
@@ -813,13 +828,16 @@ func (r *Runner) execute(lj *liveJob, act action) {
 	j, steps, err := r.d.Store.GetJob(lj.id)
 	if err != nil {
 		r.log.Warn("load job", "job", lj.id, "err", err)
+		act.answer(err)
 		return
 	}
 	if act.kind == actCancel || lj.userCanceled.Load() {
+		act.answer(errCanceling)
 		r.cancelJob(lj, j, steps)
 		return
 	}
 	if lj.ctx.Err() != nil { // shutting down
+		act.answer(errClosed)
 		return
 	}
 	switch act.kind {
@@ -828,14 +846,16 @@ func (r *Runner) execute(lj *liveJob, act action) {
 			return
 		}
 	case actApprove:
-		if j.Status != store.JobWaiting || j.CurrentStep != act.step {
+		// Queued behind a re-check that ended or changed the request.
+		if j.Status != store.JobWaiting {
+			act.answer(errNotWaiting)
 			return
 		}
-		// Queued behind a re-check that changed the request.
-		if ApprovalFingerprint(j, steps) != act.shown {
-			r.log.Warn("approval dropped: the request changed before it ran", "job", j.ID)
+		if j.CurrentStep != act.step || ApprovalFingerprint(j, steps) != act.shown {
+			act.answer(ErrApprovalStale)
 			return
 		}
+		act.answer(nil)
 	case actRetry:
 		// Retry already reopened a failed job (running) under startMu.
 		if j.CurrentStep != act.step || (j.Status != store.JobWaiting && j.Status != store.JobRunning) {
@@ -1311,52 +1331,66 @@ func (r *Runner) launchRefused(id string) error {
 // resync_replica, add_databases) is refused with T15b while a planned
 // promote's lock record stands, as its Ulangi is.
 func (r *Runner) Approve(jobID string, ack JobAck) error {
+	done, err := r.queueApproval(jobID, ack)
+	if err != nil {
+		return err
+	}
+	return r.awaitApproval(jobID, done)
+}
+
+// queueApproval is Approve's checks under startMu; it hands the approval to
+// the job's goroutine and returns where that answers.
+func (r *Runner) queueApproval(jobID string, ack JobAck) (<-chan error, error) {
 	connsClear := r.retryConnectionsClear(jobID, ack)
 	seen := ack.Approval
 	if seen == nil {
 		seen = new(ApprovalSeen)
 	}
 	if err := r.rebuildApprovalForJob(jobID, seen); err != nil {
-		return err
+		return nil, err
 	}
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	j, steps, err := r.d.Store.GetJob(jobID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// A promote never waits for an approval; Setujui is no way around the
 	// checks of its Ulangi.
 	if j.Status != store.JobWaiting || isPromote(j.Kind) {
-		return errNotWaiting
+		return nil, errNotWaiting
 	}
 	// The form may have shown an earlier request of this job (another
 	// step, or a list that has grown since).
 	if ack.Shown != ApprovalFingerprint(j, steps) {
-		return ErrApprovalStale
+		return nil, ErrApprovalStale
 	}
 	// Approving a waiting load drops and loads on the replica as a new
 	// one would (review C1): refused with T15b while a promote lock may
 	// stand, before anything is sent; the job keeps waiting.
 	if err := r.refuseRetryWhileLockMayStand(j); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.refuseSuperseded(j); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.refuseCutWipeList(j); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.refuseRedJobGate(j, ack); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.confirmDrop(j, ack, false, connsClear); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.storeApprovalID(jobID, approvalIDOf(*seen)); err != nil {
-		return err
+		return nil, err
 	}
-	return r.launch(jobID, action{kind: actApprove, step: j.CurrentStep, shown: ack.Shown})
+	done := make(chan error, 1)
+	if err := r.launch(jobID, action{kind: actApprove, step: j.CurrentStep, shown: ack.Shown, done: done}); err != nil {
+		return nil, err
+	}
+	return done, nil
 }
 
 // errWipeListCut refuses the approval of a leftover list nobody could see

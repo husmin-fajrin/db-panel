@@ -9956,10 +9956,17 @@ berurutan:
   (`sql_log_bin=0`, riwayat GTID replika tidak berubah) dan memuat salinan
   master. **Setujui** (jenis apa pun) hanya berlaku untuk permintaan yang
   ditampilkan halaman saat tombolnya ditekan. Bila permintaan pekerjaan itu
-  sudah berubah sejak halaman dibuka, ditolak dengan "Permintaan persetujuan
-  pekerjaan ini sudah berubah sejak halaman dibuka, jadi tidak ada yang
-  disetujui. Baca permintaan yang sekarang di halaman pekerjaan ini (muat
-  ulang halaman bila perlu), lalu setujui lagi bila sesuai." Pertahanan ini melindungi dari salah klik dan konfirmasi basi,
+  sudah berubah sejak halaman dibuka, atau halaman itu dibuka sebelum panel
+  diperbarui, ditolak dengan "Tidak ada yang disetujui: permintaan
+  persetujuan pekerjaan ini sudah berubah sejak halaman Anda dibuka, atau
+  halaman itu dibuka sebelum panel diperbarui. Halaman yang tampil sekarang
+  memuat keadaan terbaru: baca permintaannya, lalu setujui dari halaman ini
+  bila sesuai dan tombol Setujui masih ada." Persetujuan yang harus antre di
+  belakang tahap yang masih berjalan lalu tidak dipakai tidak dicatat
+  berhasil: log pekerjaan memuat "Persetujuan tidak dipakai, jadi tidak ada
+  yang dijalankan atas persetujuan itu: " beserta sebabnya, misalnya
+  "permintaan persetujuan pekerjaan ini sudah berubah." Pertahanan ini
+  melindungi dari salah klik dan konfirmasi basi,
   bukan dari panel yang disusupi: panel seperti itu tetap bisa
   memerintahkan pembuangan.
 - Pin sumber menyimpan nama, dan pembangunan ulang menyambung ke nama itu.
