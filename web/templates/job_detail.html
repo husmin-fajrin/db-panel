@@ -189,7 +189,7 @@
   <form method="post" action="/jobs/{{.Job.ID}}/retry" class="modal-box flex flex-col gap-2">
     <h2>Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}?</h2>
     {{/* P953: Retry dan salinan sudah selesai. */}}
-    <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi hanya memeriksa salinan itu, tidak membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
+    <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi memeriksa salinan itu lalu melanjutkan pekerjaan, tanpa membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
     {{with .Retry}}
     {{if or .Wipe.OnMaster .Wipe.ReplicaOnly}}
     <p>{{if .CopyDone}}Database berikut sudah dibuang dari {{.Server.Name}} sebelum salinan itu:{{else}}Database berikut DIBUANG dari {{.Server.Name}} lalu disalin ulang dari master:{{end}}</p>

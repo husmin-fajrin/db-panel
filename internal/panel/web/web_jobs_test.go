@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1372,15 +1374,20 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 		name, state string
 		done        bool
 	}{
-		{"after copy", `,"admin_replaced":true`, true},
+		{"after copy", `,"copy_began":true,"admin_replaced":true`, true},
 		{"before copy", ``, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e, f, _ := controlEnv(t)
+			e, f, _ := promotedEnv(t)
+			prom, err := e.st.PromotionByOldMaster(1)
+			if err != nil {
+				t.Fatal(err)
+			}
 			id := strings.Repeat(fmt.Sprintf("%x", i+10), 32)
 			storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1,
-				`{"master_server_id":2,"rebuild_old_master":true,"wipe_list":["simrs","lama_saja"]`+c.state+`}`, store.JobFailed,
-				"Periksa server tujuan")
+				`{"master_server_id":2,"rebuild_old_master":true,"rebuild_promotion_id":`+strconv.FormatInt(prom.ID, 10)+
+					`,"wipe_list":["simrs","lama_saja"]`+c.state+`}`, store.JobFailed,
+				"Periksa server tujuan", "Salin data")
 			if err := e.st.SetInventory(store.Inventory{ServerID: 2, Connected: true, Version: "8.0.39",
 				Databases: []proto.DatabaseInfo{{Name: "simrs"}}}); err != nil {
 				t.Fatal(err)
@@ -1392,17 +1399,38 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			rec := e.follow("/jobs/"+id+"?buka=ulangi", c2)
 			wantCode(t, rec, http.StatusOK)
 			old := []string{"akan kehilangan semua yang ditulisnya", "Pekerjaan ini membuang data", "data di server itu dibuang lagi",
-				"DIBUANG dari", "ada di master, disalin ulang", "tidak bisa disalin ulang"}
+				"DIBUANG dari", "ada di master, disalin ulang",
+				"hanya di replika, isinya hilang permanen", "Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. " +
+					"Centang setiap database untuk mengakui bahwa isinya hilang permanen."}
 			now := []string{"Salinan data sudah selesai dan tidak diulang.", "tulisannya tidak sampai ke master baru.",
-				"Ulangi hanya memeriksa salinan itu, tidak membuang atau menyalin data lagi.",
-				"salinan data yang sudah selesai diperiksa lagi", "sudah dibuang dari", ">ada di master</legend>",
+				"Ulangi memeriksa salinan itu lalu melanjutkan pekerjaan, tanpa membuang atau menyalin data lagi.",
+				"salinan data yang sudah selesai diperiksa lagi", "sudah dibuang dari", ">ada di master</legend>", ">tidak ada di master, isinya yang lama hilang permanen</legend>",
 				"Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen."}
 			if !c.done {
 				old, now = now, old
+				wantBody(t, rec, "Data tertinggal belum diperiksa")
+			} else {
+				wantBody(t, rec, "Bangun ulang sebelumnya sudah mulai menyalin data ke server ini")
 			}
 			wantBody(t, rec, append(now, `name="accept_connections"`, `name="wipe_list[]" value="simrs"`,
 				`name="wipe_only[]" value="lama_saja" class="checkbox checkbox-sm" required`)...)
 			wantNoBody(t, rec, old...)
+			if c.done {
+				wantNoBody(t, rec, "hanya di replika")
+			}
+			t.Log(dialogText(rec.Body.String(), "modal-ulangi"))
 		})
 	}
+}
+
+// dialogText is the text a dialog shows, for reading it whole with -v.
+func dialogText(body, id string) string {
+	_, rest, _ := strings.Cut(body, `<dialog id="`+id+`"`)
+	d, _, _ := strings.Cut(rest, "</dialog>")
+	confirm := regexp.MustCompile(`data-confirm-text="([^"]*)"`).FindStringSubmatch(d)
+	text := strings.Join(strings.Fields(regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>`).ReplaceAllString("<"+d, " ")), " ")
+	if confirm != nil {
+		text += " | confirm: " + confirm[1]
+	}
+	return text
 }

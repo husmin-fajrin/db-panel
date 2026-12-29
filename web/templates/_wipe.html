@@ -1,7 +1,7 @@
 {{define "wipe-groups"}}
 {{/* Database yang dibuang, dikelompokkan seperti dialog Resync ulang
-     (wipeGroups): "ada di master" disalin ulang; "hanya di replika"
-     hilang permanen, masing-masing dengan centang wipe_only[] yang wajib.
+     (wipeGroups): yang ada di master dan yang tidak; yang kedua hilang
+     permanen, masing-masing dengan centang wipe_only[] yang wajib.
      Dipakai dialog Resync ulang dan dialog Ulangi pekerjaan. */}}
 {{/* P954: sesudah salinan selesai (.CopyDone) tidak ada salinan lagi. */}}
 {{if .OnMaster}}
@@ -14,7 +14,7 @@
 {{end}}
 {{if .ReplicaOnly}}
 <fieldset class="flex flex-col gap-1 border border-error rounded p-2">
-  <legend class="font-semibold text-error">hanya di replika, isinya hilang permanen</legend>
+  {{/* P955 */}}<legend class="font-semibold text-error">{{if .CopyDone}}tidak ada di master, isinya yang lama hilang permanen{{else}}hanya di replika, isinya hilang permanen{{end}}</legend>
   <p>{{if .CopyDone}}Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen.{{else}}Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. Centang setiap database untuk mengakui bahwa isinya hilang permanen.{{end}}</p>
   {{range .ReplicaOnly}}
   <label class="label justify-start gap-2"><input type="hidden" name="wipe_list[]" value="{{.}}"><input type="checkbox" name="wipe_only[]" value="{{.}}" class="checkbox checkbox-sm" required> <span>{{dbName .}}</span></label>

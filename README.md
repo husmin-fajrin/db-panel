@@ -10447,9 +10447,13 @@ berurutan:
   diulang setelah master topologinya berganti. Pekerjaan seperti itu yang konfirmasi terakhirnya lebih dari 24
   jam lalu tidak bisa diulang ("mulai tindakan baru dari halaman
   servernya"), dan **Ulangi** selalu menjalankan pemeriksaan awal lagi
-  sebelum membuang apa pun. Dialog **Resync ulang** (dan **Ulangi**-nya)
-  mengelompokkan database replika menjadi "ada di master, disalin ulang"
-  dan "hanya di replika, isinya hilang permanen"; tiap database kelompok
+  sebelum membuang apa pun. Dialog **Resync ulang** (dan **Ulangi**-nya
+  selama salinan data belum selesai) mengelompokkan database replika menjadi
+  "ada di master, disalin ulang" dan "hanya di replika, isinya hilang
+  permanen"; sesudah salinan selesai (tinggal menghubungkan ulang MySQL),
+  **Ulangi** menyebut kelompok yang sama "ada di master" dan "tidak ada di
+  master, isinya yang lama hilang permanen", karena tidak ada lagi yang
+  dibuang atau disalin. Tiap database kelompok
   kedua harus dicentang sendiri, dan panel mencocokkannya lagi dengan
   daftar database master yang dibaca langsung tepat sebelum pemeriksaan
   awal (pekerjaan ditolak bila daftar itu tidak bisa dibaca). **Lepas
