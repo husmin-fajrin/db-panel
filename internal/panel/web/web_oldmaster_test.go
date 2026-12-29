@@ -1755,3 +1755,26 @@ func TestLateStartKeepsKnownTransactions(t *testing.T) {
 	wantBody(t, rec, "<li>"+warn, fmt.Sprintf("<li>Pemeriksaan sebelumnya sudah menemukan %d transaksi di db-master yang tidak "+
 		"sampai ke master baru; setelah server ini dihapus dari panel, data itu tidak bisa diamankan lagi lewat panel.", n))
 }
+
+// TestStartLockAgentTextBounds (A5a:443): the start lock's reason and the
+// operator's init_file names are the agent's data: control characters become
+// spaces, each is cut at 300 characters, and at most 10 files are listed.
+func TestStartLockAgentTextBounds(t *testing.T) {
+	mon := &fakeMonitor{}
+	e, _, _ := promotedEnv(t, func(d *web.Deps) { d.Monitor = mon })
+	c := e.cookie()
+	files := []string{"/a\x00\x1b\u202eb.sql", "/" + strings.Repeat("f", 299) + "TAIL"}
+	for i := range 11 {
+		files = append(files, fmt.Sprintf("/srv/init-%02d.sql", i))
+	}
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleQuarantined, ReceivedAt: time.Now(),
+		Status: monitor.DeriveQuarantined(false), Snap: &proto.HealthSnapshot{MySQLOK: true, StartLock: &proto.StartLockState{
+			Present: true, Reason: "satu\n\x07dua " + strings.Repeat("r", 400) + "UJUNG", OperatorInitFiles: files}}})
+	rec := e.do("GET", "/servers/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	// 300 characters of the reason, the collapsed spaces not counted: "satu",
+	// "dua" and 293 of the rest.
+	wantBody(t, rec, "satu dua "+strings.Repeat("r", 293)+"…", "/a b.sql", "/"+strings.Repeat("f", 299)+"…",
+		"/srv/init-07.sql", "… dan 3 lagi")
+	wantNoBody(t, rec, strings.Repeat("r", 294), "UJUNG", "TAIL", "/srv/init-08.sql", "\x00", "\x1b", "\x07", "\u202e")
+}

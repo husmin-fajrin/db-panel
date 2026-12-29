@@ -789,3 +789,23 @@ func TestRebuildFormBusyDuringTopologyPromote(t *testing.T) {
 	wantBody(t, form, "server tujuan masih punya pekerjaan yang belum selesai (promote sedang berjalan di topologinya)")
 	wantNoBody(t, form, rebuildButtonAction)
 }
+
+// TestFailedRebuildNeedsConnectionTick: from the failed-rebuild state too,
+// the form asks for the acknowledgement while connections remain, and a
+// request without it is refused with nothing started.
+func TestFailedRebuildNeedsConnectionTick(t *testing.T) {
+	e, f, _ := failedRebuildEnv(t)
+	c := e.cookie()
+	f.approval = proto.RebuildApprovalResult{Required: true, Approved: true, RemainingSec: 86000, AgeSec: 60,
+		Source: "10.0.0.2:3306", Addr: "10.0.0.2"}
+	f.setConnections(1, proto.ConnectionRow{Host: "10.0.0.50", User: "app", DB: "simrs", Count: 3, Kind: "sql"})
+	storeRebuildJob(t, e, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", 1)
+
+	rec := e.do("GET", "/masters/2/replicas/new?bangun-ulang=1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `name="accept_connections"`, "Saya paham 3 koneksi masih ada dan tulisannya hilang")
+	rec = e.do("POST", "/masters/2/replicas", withToken(t, e, rebuildForm(), web.ActRebuildOldMaster, "server", 1), c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, "Centang pernyataan")
+	wantCalls(t, f)
+}
