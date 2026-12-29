@@ -1961,11 +1961,3 @@ func WrapProcessCheck(wrap func(run func() (string, string)) (string, string)) (
 	}
 	return func() { runProcessCheck = old }
 }
-
-// SetRediscoverLayout makes the second reading of the layout, made for a
-// mismatch, answer l.
-func SetRediscoverLayout(l Layout) (restore func()) {
-	old := rediscoverLayout
-	rediscoverLayout = func(context.Context, *Driver) (Layout, error) { return l, nil }
-	return func() { rediscoverLayout = old }
-}

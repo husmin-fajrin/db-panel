@@ -650,8 +650,9 @@ const textOtherNotMySQL = "Yang menjawab di alamat MySQL yang dipakai agent di s
 // MySQL the applications use, so it promises no fix of its own.
 const textOtherRest = "jadi kunci dan pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda dari " +
 	"yang dipakai aplikasi. Panel tidak punya tombol untuk memperbaiki ini. Langkah pertama dikerjakan di luar " +
-	"panel: pastikan MySQL mana yang sebenarnya dipakai aplikasi di server ini. Sesudah itu jadikan MySQL itu " +
-	"layanan MySQL server ini (atau hentikan yang lain lalu nyalakan layanan), dan baru kemudian pakai " +
+	"panel: pastikan MySQL mana yang sebenarnya dipakai aplikasi di server ini. Sesudah itu, sesudah mengikuti " +
+	"peringatan lain di halaman server ini, bila ada, jadikan MySQL itu layanan MySQL server ini (atau " +
+	"hentikan yang lain lalu nyalakan layanan), dan baru kemudian pakai " +
 	"Hubungkan MySQL lagi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir yang menyatakan " +
 	"ini: %s."
 

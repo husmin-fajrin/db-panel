@@ -490,6 +490,9 @@ type effectiveOpts struct {
 	// Flags are read_only and super_read_only as the last argument
 	// naming each sets them (optionFlagValue); "" when none does.
 	Flags flagValues
+	// DataDir and PIDFile are the last datadir and pid-file rows, "" when
+	// no option file sets them (the process check's second reading).
+	DataDir, PIDFile string
 }
 
 // optionPrefixes are the prefixes mysqld accepts before an option name.
@@ -795,6 +798,10 @@ func printDefaultsEnv(ctx context.Context, h Host, cred *syscall.Credential, mys
 		_, v, _ := strings.Cut(a, "=")
 		name, prefix := optionName(a)
 		switch name {
+		case "datadir":
+			o.DataDir = v
+		case "pid_file":
+			o.PIDFile = v
 		case "init_file":
 			o.InitFileArgs = append(o.InitFileArgs, initFileArg{Prefix: prefix, Value: v, Raw: a})
 		case "user":

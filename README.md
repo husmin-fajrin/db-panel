@@ -574,10 +574,12 @@ Kata sandi MySQL yang Anda ketik melintas jaringan lewat HTTPS
 kali melapor, agent memeriksa proses mana yang menjawab akun tersimpannya:
 apakah proses itu bekerja di folder data layanan MySQL server ini, atau
 memang proses utama layanan itu menurut systemd. Sebelum menjawab "bukan",
-agent membaca ulang pengaturan MySQL layanan dan opsi saat proses itu
-dijalankan; bila masih ada kemungkinan itu MySQL layanan (misalnya folder data
-disebut di baris perintahnya, atau, tanpa systemd, berkas pid layanan
-menunjuknya), jawabannya "belum bisa memeriksa". Bila terbukti bukan
+agent membaca ulang berkas pengaturan MySQL layanan (tanpa menulis apa pun).
+Bila proses utama layanan menurut systemd tidak bisa dibaca (misalnya server
+tanpa systemd) dan masih ada kemungkinan itu MySQL layanan (folder data
+disebut di baris perintahnya, atau berkas pid layanan menunjuknya),
+jawabannya "belum bisa memeriksa"; begitu juga untuk proses yang dijalankan
+oleh proses utama layanan itu. Bila terbukti bukan
 (misalnya Port yang diisi milik MySQL kedua, atau port yang diterbitkan
 kontainer), panel membuka peringatan **Agent tersambung ke MySQL lain** (di
 Telegram: "agent tersambung ke MySQL lain"), yang tidak bisa dibungkam dengan
@@ -587,9 +589,10 @@ layanan server ini (folder datanya bukan folder data layanan), jadi kunci dan
 pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda dari
 yang dipakai aplikasi. Panel tidak punya tombol untuk memperbaiki ini.
 Langkah pertama dikerjakan di luar panel: pastikan MySQL mana yang sebenarnya
-dipakai aplikasi di server ini. Sesudah itu jadikan MySQL itu layanan MySQL
-server ini (atau hentikan yang lain lalu nyalakan layanan), dan baru kemudian
-pakai Hubungkan MySQL lagi. Yang didukung: satu server, satu layanan MySQL.
+dipakai aplikasi di server ini. Sesudah itu, sesudah mengikuti peringatan
+lain di halaman server ini, bila ada, jadikan MySQL itu layanan MySQL server
+ini (atau hentikan yang lain lalu nyalakan layanan), dan baru kemudian pakai
+Hubungkan MySQL lagi. Yang didukung: satu server, satu layanan MySQL.
 Laporan terakhir yang menyatakan ini: <waktu>." Bila yang menjawab bukan
 MySQL, kalimat pertamanya berbunyi: "Yang menjawab di alamat MySQL yang
 dipakai agent di server ini bukan MySQL (misalnya proxy atau penerus port

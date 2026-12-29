@@ -52,7 +52,8 @@ func TestOtherMySQLAlert(t *testing.T) {
 	}
 	// Neither promises that the panel fixes it, and both start outside it.
 	for _, text := range []string{textOtherInstance, textOtherNotMySQL} {
-		for _, part := range []string{"Panel tidak punya tombol", "di luar panel", "dipakai aplikasi", "baru kemudian"} {
+		for _, part := range []string{"Panel tidak punya tombol", "di luar panel", "dipakai aplikasi", "baru kemudian",
+			"sesudah mengikuti peringatan lain di halaman server ini, bila ada, jadikan"} {
 			if !strings.Contains(text, part) {
 				t.Errorf("text lacks %q: %s", part, text)
 			}

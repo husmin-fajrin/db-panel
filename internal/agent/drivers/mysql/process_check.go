@@ -36,7 +36,8 @@ import (
 //
 // The layout's pid file and the process's command line can be written by the
 // MySQL account (or by whoever starts a mysqld from the service's option
-// file), so neither ever says "same": they only take "different" back.
+// file), so neither ever says "same": they only take "different" back, and
+// only where systemd's MainPID could not be read. The check writes nothing.
 //
 // The answer is only reported (proto.HealthSnapshot.ProcessCheck) and logged
 // when it changes: no login, command or job depends on it, and the check
@@ -51,6 +52,12 @@ const (
 	maxPIDFile  = 32
 	maxProcFile = 4096
 	maxCmdline  = 16 << 10
+	// maxOptionFiles and maxOptionFile bound the look for changed option
+	// files.
+	maxOptionFiles = 64
+	maxOptionFile  = 64 << 10
+	// maxAncestors bounds the walk from a process to the service's main one.
+	maxAncestors = 16
 	// maxLogValue bounds one value of the process check's log line.
 	maxLogValue = 200
 )
@@ -64,14 +71,121 @@ var runProcessCheck = func(ctx context.Context, d *Driver, l Layout, c net.Conn,
 	return p.check(ctx, l, c)
 }
 
-// rediscoverLayout reads the layout again; tests replace it. The Host keeps
-// the one of the agent's start (or MySQL's installation), and MySQL's option
-// files may have changed since.
-var rediscoverLayout = func(ctx context.Context, d *Driver) (Layout, error) {
-	if d.Sys == nil {
-		return Layout{}, errors.New("no system to ask")
+// rediscoverLayout is l with the data directory and pid file its option
+// files give now: the Host keeps the layout of the agent's start (or
+// MySQL's installation). It runs only mysqld --print-defaults, which reads
+// option files and writes nothing; DiscoverLayout's mysqld --verbose --help
+// creates and deletes a file in the data directory, and a health report
+// writes nowhere. Tests replace it.
+var rediscoverLayout = func(ctx context.Context, d *Driver, l Layout) (Layout, error) {
+	h, err := d.host()
+	if err != nil {
+		return Layout{}, err
 	}
-	return DiscoverLayout(ctx, d.Sys)
+	if l.MysqldPath == "" {
+		return Layout{}, errors.New("mysqld is not known")
+	}
+	o, err := printDefaults(ctx, h, nil, l.MysqldPath, printDefaultsArgs(l), "/nonexistent")
+	if err != nil {
+		return Layout{}, err
+	}
+	return withOptions(l, o.DataDir, o.PIDFile), nil
+}
+
+// withOptions is l with the datadir and pid-file rows of the option files.
+// A row not set keeps l's value (mysqld's built-in default, or what the
+// files said when the layout was read). A relative data directory cannot
+// be placed: "".
+func withOptions(l Layout, dataDir, pidFile string) Layout {
+	old := l.DataDir
+	if dataDir != "" {
+		l.DataDir = ""
+		if filepath.IsAbs(dataDir) {
+			l.DataDir = trimDir(dataDir)
+		}
+	}
+	switch {
+	case pidFile != "" && !filepath.IsAbs(pidFile) && l.DataDir != "":
+		l.PIDFile = filepath.Join(l.DataDir, pidFile)
+	case pidFile != "":
+		l.PIDFile = pidFile
+	case old != "" && l.DataDir != "" && l.PIDFile != "" && filepath.Dir(l.PIDFile) == old:
+		// The default pid file lies in the data directory and moves with it.
+		l.PIDFile = filepath.Join(l.DataDir, filepath.Base(l.PIDFile))
+	}
+	return l
+}
+
+// rereadCache keeps the last second reading: mysqld is run again only when
+// what was observed changes, not on every report while a mismatch lasts.
+type rereadCache struct {
+	mu     sync.Mutex
+	facts  string
+	layout Layout
+	err    error
+}
+
+// get is read's answer for facts; a nil cache reads every time. A reading
+// cut off by ctx is not kept.
+func (c *rereadCache) get(ctx context.Context, facts string, read func() (Layout, error)) (Layout, error) {
+	if c == nil {
+		return read()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.facts == facts {
+		return c.layout, c.err
+	}
+	l, err := read()
+	if ctx.Err() == nil {
+		c.facts, c.layout, c.err = facts, l, err
+	}
+	return l, err
+}
+
+// optionFilesStamp names l's option files, the files and directories they
+// include included, each with its identity, size and modification time.
+func optionFilesStamp(l Layout) string {
+	queue := append([]string{l.ConfigFile}, l.ConfigFiles...)
+	for _, env := range initScriptMySQLHome(l.ServiceKind) {
+		if _, home, ok := strings.Cut(env, "="); ok {
+			queue = append(queue, filepath.Join(home, "my.cnf"))
+		}
+	}
+	var b strings.Builder
+	seen := map[string]bool{}
+	for i := 0; i < len(queue) && len(seen) < maxOptionFiles; i++ {
+		path := queue[i]
+		if !filepath.IsAbs(path) || seen[path] {
+			continue
+		}
+		seen[path] = true
+		fi, err := os.Stat(path)
+		if err != nil {
+			fmt.Fprintf(&b, "%q -;", path)
+			continue
+		}
+		fmt.Fprintf(&b, "%q %s %d %d;", path, fileID(fi), fi.Size(), fi.ModTime().UnixNano())
+		if fi.IsDir() {
+			more, _ := filepath.Glob(filepath.Join(path, "*.cnf"))
+			queue = append(queue, more...)
+			continue
+		}
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			continue
+		}
+		text, err := readBounded(real, maxOptionFile)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(text), "\n") {
+			if f := strings.Fields(line); len(f) == 2 && (f[0] == "!include" || f[0] == "!includedir") {
+				queue = append(queue, f[1])
+			}
+		}
+	}
+	return b.String()
 }
 
 // processSeen is what a check read, for the log line.
@@ -195,7 +309,8 @@ type processProbe struct {
 	// mainPID is systemd's MainPID of the service, 0 when it has none.
 	mainPID func(context.Context, Layout) (int, error)
 	// layout is the layout read again now.
-	layout    func(context.Context) (Layout, error)
+	layout    func(context.Context, Layout) (Layout, error)
+	reread    *rereadCache // nil: read every time
 	afterRead func()       // tests: runs before the process is checked again
 	seen      *processSeen // nil: not kept
 }
@@ -203,7 +318,8 @@ type processProbe struct {
 func (d *Driver) processProbe() processProbe {
 	return processProbe{procDir: "/proc", peerPID: peerPID, inode: peerSocketInode, open: connOpen,
 		mainPID: func(ctx context.Context, l Layout) (int, error) { return d.mainPID(ctx, l) },
-		layout:  func(ctx context.Context) (Layout, error) { return rediscoverLayout(ctx, d) }}
+		layout:  func(ctx context.Context, l Layout) (Layout, error) { return rediscoverLayout(ctx, d, l) },
+		reread:  &d.procReread}
 }
 
 // verdict is what one process says about the connection.
@@ -255,14 +371,23 @@ func (p processProbe) check(ctx context.Context, l Layout, c net.Conn) (string, 
 
 	// Same if any holder is; different only if every holder is.
 	cached := p.facts(ctx, l)
-	// The layout is read again once, and only for a mismatch.
-	fresh := sync.OnceValues(func() (serviceFacts, error) {
-		l, err := p.layout(ctx)
-		if err != nil {
-			return serviceFacts{}, err
+	// The layout is read again once, only for a mismatch, and mysqld is run
+	// for it only when what was observed changes.
+	var now serviceFacts
+	var nowErr error
+	var read bool
+	fresh := func(observed string) (serviceFacts, error) {
+		if !read {
+			read = true
+			var n Layout
+			n, nowErr = p.reread.get(ctx, observed+l.DataDir+"|"+l.PIDFile+"|"+optionFilesStamp(l),
+				func() (Layout, error) { return p.layout(ctx, l) })
+			if nowErr == nil {
+				now = p.facts(ctx, n)()
+			}
 		}
-		return p.facts(ctx, l)(), nil
-	})
+		return now, nowErr
+	}
 	var chosen *verdict
 	for _, pid := range pids {
 		v := p.judge(l, pid, cached, fresh)
@@ -355,7 +480,7 @@ func fileID(fi fs.FileInfo) string {
 
 // judge says what pid is to the service. cached are the facts of the Host's
 // layout l, fresh those of the layout read again now.
-func (p processProbe) judge(l Layout, pid int, cached func() serviceFacts, fresh func() (serviceFacts, error)) (v verdict) {
+func (p processProbe) judge(l Layout, pid int, cached func() serviceFacts, fresh func(string) (serviceFacts, error)) (v verdict) {
 	v = verdict{pid: pid, result: proto.ProcessUnknown, seen: processSeen{pid: pid, dataDir: l.DataDir}}
 	is := func(result, reason, source string) verdict {
 		v.result, v.reason, v.seen.source = result, reason, source
@@ -399,7 +524,7 @@ func (p processProbe) judge(l Layout, pid int, cached func() serviceFacts, fresh
 	}
 
 	// Not the service's by what the agent holds. Is that still so now?
-	now, err := fresh()
+	now, err := fresh(fmt.Sprintf("%d %s %s|", pid, start, v.seen.cwdID))
 	if err != nil {
 		return is(proto.ProcessUnknown, proto.ProcessReasonNoDataDir, "reread_failed")
 	}
@@ -417,8 +542,14 @@ func (p processProbe) judge(l Layout, pid int, cached func() serviceFacts, fresh
 		return is(proto.ProcessUnknown, proto.ProcessReasonServiceUnset, "main_pid")
 	}
 	// Where systemd's main process was read, it alone names the service:
-	// the pid file is not asked.
-	if now.layout.ServiceKind != ServiceSystemd || now.mainUnread {
+	// neither the pid file nor the process's own start options are asked.
+	// A wrapper's descendant (mysqld_safe's mysqld) is the service's too,
+	// though nothing says it is its MySQL.
+	mainRead := now.layout.ServiceKind == ServiceSystemd && !now.mainUnread
+	if mainRead && now.mainPID > 0 && p.descends(pid, now.mainPID) {
+		return is(proto.ProcessUnknown, proto.ProcessReasonStartOptions, "main_pid_child")
+	}
+	if !mainRead {
 		switch {
 		case pid == was.filePID || pid == now.filePID:
 			return is(proto.ProcessUnknown, proto.ProcessReasonPIDFileOnly, "pid_file")
@@ -432,12 +563,14 @@ func (p processProbe) judge(l Layout, pid int, cached func() serviceFacts, fresh
 	if v.seen.comm != "mysqld" {
 		return is(proto.ProcessDifferent, proto.ProcessReasonNotMysqld, "holder")
 	}
-	b, err := readBounded(p.path(pid, "cmdline"), maxCmdline)
-	if err != nil {
-		return failed(err)
-	}
-	if startOptionsExplain(b, now.layout.ConfigFiles, cwd) {
-		return is(proto.ProcessUnknown, proto.ProcessReasonStartOptions, "start_options")
+	if !mainRead {
+		b, err := readBounded(p.path(pid, "cmdline"), maxCmdline)
+		if err != nil {
+			return failed(err)
+		}
+		if startOptionsExplain(b, now.layout.ConfigFiles, cwd) {
+			return is(proto.ProcessUnknown, proto.ProcessReasonStartOptions, "start_options")
+		}
 	}
 	return is(proto.ProcessDifferent, proto.ProcessReasonOtherDataDir, "holder")
 }
@@ -512,18 +645,45 @@ func (p processProbe) path(pid int, name string) string {
 // gone reports that err means the process (or descriptor) no longer exists.
 func gone(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) }
 
-// startTime is field 22 of /proc/<pid>/stat.
-func (p processProbe) startTime(pid int) (string, error) {
+// stat is /proc/<pid>/stat from its third field on (the state, then the
+// parent's pid).
+func (p processProbe) stat(pid int) ([]string, error) {
 	b, err := readBounded(p.path(pid, "stat"), maxProcFile)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	// The name in parentheses may hold spaces and parentheses.
 	f := strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
 	if len(f) < 20 {
-		return "", errors.New("unreadable process status")
+		return nil, errors.New("unreadable process status")
+	}
+	return f, nil
+}
+
+// startTime is field 22 of /proc/<pid>/stat.
+func (p processProbe) startTime(pid int) (string, error) {
+	f, err := p.stat(pid)
+	if err != nil {
+		return "", err
 	}
 	return f[19], nil
+}
+
+// descends reports that ancestor is a parent, or a parent's parent, of pid.
+func (p processProbe) descends(pid, ancestor int) bool {
+	for range maxAncestors {
+		f, err := p.stat(pid)
+		if err != nil {
+			return false
+		}
+		if pid, err = strconv.Atoi(f[1]); err != nil || pid <= 1 {
+			return false
+		}
+		if pid == ancestor {
+			return true
+		}
+	}
+	return false
 }
 
 // holds reports whether pid has the socket inode open. An error other than

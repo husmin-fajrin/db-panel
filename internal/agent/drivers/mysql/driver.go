@@ -74,6 +74,8 @@ type Driver struct {
 	// the process checks past their time (process_check.go).
 	monPeer   dialled
 	procStuck atomic.Int32
+	// procReread is the process check's last second reading of the layout.
+	procReread rereadCache
 	// procLogged is the last answer and reason logged.
 	procLogged atomic.Value
 	// optFlags: the option files' read_only and super_read_only as
