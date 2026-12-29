@@ -1077,6 +1077,12 @@ func (jr *jobRun) promoteQuarantine(ctx context.Context, _ bool) (outcome, error
 			return done("sudah dikarantina"), nil
 		}
 		if jr.r.holdPending(old) {
+			if v, ok := jr.r.view(old); ok && monitor.ReleaseAhead(v.Snap) {
+				// P948.
+				jr.logf("warn", "Karantina tidak dikirim ke master lama %s: %s. Ulangi tidak menguncinya; pastikan "+
+					"aplikasi hanya menulis ke satu server.", jr.serverName(old), monitor.HeldBecause(v.Snap))
+				return skipped("tertunda: tidak dikirim; agent mencatat root membuka server itu atau mengubah perannya"), nil
+			}
 			// P851.
 			jr.logf("warn", "Karantina tidak dikirim ke master lama %s: agent-nya melaporkan root membukanya atau "+
 				"mengubah perannya sesudah master baru bisa ditulisi. Ulangi tidak menguncinya; pastikan aplikasi hanya "+

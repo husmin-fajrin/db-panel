@@ -352,3 +352,32 @@ func TestPendingQuarantineRootReleased(t *testing.T) {
 		})
 	}
 }
+
+// TestHeldFutureReleaseWords (E2b M1): a release dated ahead of the server's
+// clock still holds the quarantine, and no text claims it came after the
+// promote: its age cannot be told.
+func TestHeldFutureReleaseWords(t *testing.T) {
+	now := time.Now()
+	wrote := now.Add(-time.Hour)
+	prom := store.Promotion{WritableAt: &wrote}
+	for _, pin := range []string{store.RoleMaster, "replica"} {
+		snap := &proto.HealthSnapshot{MySQLOK: true, RolePin: pin, ReadOnly: pin == "replica", SuperReadOnly: pin == "replica",
+			QuarantineRecords: proto.QuarantineRecordsOK, RootRelease: "unknown", ClockUnixMS: now.UnixMilli(),
+			RootReleaseAt: now.Add(time.Hour).Unix()}
+		if !HoldsPending(snap, now, prom) {
+			t.Fatalf("%s: a future release no longer holds", pin)
+		}
+		why := HeldBecause(snap)
+		if strings.Contains(why, "sesudah master baru") || !strings.Contains(why, "lebih baru daripada jam server itu") {
+			t.Errorf("%s: cause = %q", pin, why)
+		}
+		exp, ok := ExplainQuarantine(Status{Code: StatusQuarantined, Severity: SevCrit, Detail: pendingHeldDetail(snap)})
+		if !ok || strings.Contains(exp.Text, "sesudah master baru") || !strings.Contains(exp.Text, "lebih baru daripada jam server itu") {
+			t.Errorf("%s: explanation = %+v, %v", pin, exp, ok)
+		}
+		snap.RootReleaseAt = now.Add(-time.Minute).Unix()
+		if why := HeldBecause(snap); !strings.Contains(why, "sesudah master baru bisa ditulisi") {
+			t.Errorf("%s: past release: cause = %q", pin, why)
+		}
+	}
+}

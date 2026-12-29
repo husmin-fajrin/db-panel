@@ -4966,7 +4966,23 @@ yang sudah terpasang. Pembukaan sebelum master baru bisa ditulisi, catatan yang
 tidak terbaca atau tanpa waktu, agent versi lama, dan tidak adanya laporan tidak
 menahan apa pun.
 
-Teks keadaan tertahan menyebut sebabnya menurut laporan terakhir: selama server
+Bila waktu pelepasan yang tercatat di server itu lebih baru daripada jam
+server itu sendiri (jamnya sempat maju), karantina tetap ditahan, tetapi panel
+tidak bisa tahu seberapa lama pelepasan itu. Sebabnya lalu tertulis "waktu
+pelepasan oleh root (unlock-master atau set-role) yang dicatat agent-nya lebih
+baru daripada jam server itu sekarang sehingga umurnya tidak bisa diketahui";
+statusnya "Master lama setelah promote yang belum dikarantina; waktu pelepasan
+oleh root yang tercatat di sana lebih baru daripada jam server itu, jadi
+karantinanya tidak dikirim selama agent melaporkan itu"; penjelasannya "Server
+ini master lama dari sebuah promote yang belum dikarantina. Waktu pelepasan
+oleh root (unlock-master atau set-role) yang tercatat di server itu lebih baru
+daripada jam server itu sekarang, jadi panel tidak bisa tahu seberapa lama
+pelepasan itu; selama laporan itu, panel tidak mengirim karantina ke sana."; dan
+log pekerjaan **Ulangi**: "Karantina tidak dikirim ke master lama <server>:
+<sebab>. Ulangi tidak menguncinya; pastikan aplikasi hanya menulis ke satu
+server."
+
+Selain keadaan itu, teks keadaan tertahan menyebut sebabnya menurut laporan terakhir: selama server
 itu terbaca terbuka, "agent-nya melaporkan root membuka server itu sesudah
 master baru bisa ditulisi"; selain itu (misalnya sesudah `set-role replica` atau
 `set-role unassigned` dengan MySQL baca-saja atau mati), "agent-nya mencatat

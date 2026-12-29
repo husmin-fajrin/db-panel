@@ -68,9 +68,21 @@ func (m *Monitor) holdsPending(p store.Promotion) bool {
 	return s != nil && HoldsPending(s.snap, s.receivedAt, p)
 }
 
+// ReleaseAhead: the root release on record is dated after the server's own
+// clock in the same report (the clock was ahead when it was written). It
+// still holds (HoldsPending), but nothing says it came after the promote.
+func ReleaseAhead(snap *proto.HealthSnapshot) bool {
+	return snap != nil && snap.ClockUnixMS != 0 && snap.ClockUnixMS/1000 < snap.RootReleaseAt
+}
+
 // HeldBecause words why a pending quarantine is held back (HoldsPending):
 // "opened" only while snap reads open (QuarantineReading).
 func HeldBecause(snap *proto.HealthSnapshot) string {
+	if ReleaseAhead(snap) {
+		// P945.
+		return "waktu pelepasan oleh root (unlock-master atau set-role) yang dicatat agent-nya lebih baru daripada " +
+			"jam server itu sekarang sehingga umurnya tidak bisa diketahui"
+	}
 	if broken, _ := QuarantineReading(snap); broken {
 		// Part of P840-P843.
 		return "agent-nya melaporkan root membukanya sesudah master baru bisa ditulisi"
@@ -110,6 +122,9 @@ const (
 	// textPendingRoleStatus is P852: the same, the server not open now.
 	textPendingRoleStatus = "Master lama setelah promote yang belum dikarantina, perannya diubah root; karantinanya " +
 		"tidak dikirim selama agent melaporkan itu"
+	// textPendingFutureStatus is P946: held over a release dated ahead.
+	textPendingFutureStatus = "Master lama setelah promote yang belum dikarantina; waktu pelepasan oleh root yang " +
+		"tercatat di sana lebih baru daripada jam server itu, jadi karantinanya tidak dikirim selama agent melaporkan itu"
 	// textUnknownStatus is P822.
 	textUnknownStatus = "Master lama setelah promote; terakhir terbaca terbuka dan keadaannya sekarang belum diketahui"
 	// textOtherPinStatus is P773, before the pinned role and textOtherPinStatusEnd.
@@ -159,6 +174,13 @@ var (
 			"perannya sesudah master baru bisa ditulisi; selama laporan itu, panel tidak mengirim karantina ke sana.",
 		Advice: expPendingReleased.Advice,
 	}
+	expPendingFuture = Explanation{
+		// P947.
+		Text: "Server ini master lama dari sebuah promote yang belum dikarantina. Waktu pelepasan oleh root " +
+			"(unlock-master atau set-role) yang tercatat di server itu lebih baru daripada jam server itu sekarang, jadi " +
+			"panel tidak bisa tahu seberapa lama pelepasan itu; selama laporan itu, panel tidak mengirim karantina ke sana.",
+		Advice: expPendingReleased.Advice,
+	}
 	expUnknown = Explanation{
 		// P827.
 		Text: "Server ini master lama dari sebuah promote. Terakhir terbaca tidak terkunci penuh dan sekarang tidak " +
@@ -184,6 +206,8 @@ func ExplainQuarantine(st Status) (Explanation, bool) {
 		return expReleased, true
 	case st.Detail == textPendingReleasedStatus:
 		return expPendingReleased, true
+	case st.Detail == textPendingFutureStatus:
+		return expPendingFuture, true
 	case st.Detail == textPendingRoleStatus:
 		return expPendingRole, true
 	case st.Detail == textUnknownStatus:
@@ -218,6 +242,18 @@ func (m *Monitor) rebuildRuns(id int64) bool {
 	return busy && j.Kind == "create_replica" && j.Status == store.JobRunning
 }
 
+// pendingHeldDetail is the status detail of a pending quarantine held back
+// over snap.
+func pendingHeldDetail(snap *proto.HealthSnapshot) string {
+	if ReleaseAhead(snap) {
+		return textPendingFutureStatus
+	}
+	if broken, _ := QuarantineReading(snap); !broken {
+		return textPendingRoleStatus
+	}
+	return textPendingReleasedStatus
+}
+
 // quarantinedStatus is DeriveQuarantined corrected by what the server's
 // report says at now. A quarantine never delivered keeps its own status,
 // unless root opened the server. Without a current report a server last
@@ -231,11 +267,7 @@ func (m *Monitor) quarantinedStatus(id int64, s *serverState, now time.Time, fro
 		// The last report held, as the send itself judges it: also with the
 		// agent away.
 		if HoldsPending(s.snap, s.receivedAt, s.promotion) {
-			detail := textPendingReleasedStatus
-			if broken, _ := QuarantineReading(s.snap); !broken {
-				detail = textPendingRoleStatus
-			}
-			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: detail}
+			return Status{Code: StatusQuarantined, Severity: SevCrit, Detail: pendingHeldDetail(s.snap)}
 		}
 		return st
 	}
