@@ -128,24 +128,28 @@ func accountName(uid uint32) string {
 // peerSocketUID is the uid holding the other end of c, a TCP connection
 // within this machine.
 func peerSocketUID(c net.Conn) (uint32, error) {
+	uid, _, err := peerSocket(c)
+	return uid, err
+}
+
+// peerSocket is the uid and inode of the socket at the other end of c.
+func peerSocket(c net.Conn) (uid uint32, inode string, err error) {
 	local, ok1 := c.LocalAddr().(*net.TCPAddr)
 	remote, ok2 := c.RemoteAddr().(*net.TCPAddr)
 	if !ok1 || !ok2 {
-		return 0, errors.New("bukan sambungan TCP")
+		return 0, "", errors.New("bukan sambungan TCP")
 	}
 	// The other end's own address is our remote one.
 	own, peer := plainAddr(remote.AddrPort()), plainAddr(local.AddrPort())
-	var err error
 	for try := range ownerTries {
 		if try > 0 {
 			time.Sleep(ownerPause)
 		}
-		var uid uint32
-		if uid, err = socketUID(own, peer); err == nil {
-			return uid, nil
+		if uid, inode, err = socketRow(own, peer); err == nil {
+			return uid, inode, nil
 		}
 	}
-	return 0, err
+	return 0, "", err
 }
 
 // plainAddr drops what the tables do not show: an IPv4 address in its
@@ -154,29 +158,29 @@ func plainAddr(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())
 }
 
-// socketUID is the uid of the open socket from local to remote. A table
-// that cannot be read is an error only when the others lack the socket.
-func socketUID(local, remote netip.AddrPort) (uint32, error) {
+// socketRow is the uid and inode of the open socket from local to remote. A
+// table that cannot be read is an error only when the others lack the socket.
+func socketRow(local, remote netip.AddrPort) (uint32, string, error) {
 	var rerr error
 	for _, table := range socketTables {
-		uid, found, err := findSocket(table, local, remote)
+		uid, inode, found, err := findSocket(table, local, remote)
 		if found {
-			return uid, nil
+			return uid, inode, nil
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) { // no tcp6 without IPv6
 			rerr = err
 		}
 	}
 	if rerr != nil {
-		return 0, rerr
+		return 0, "", rerr
 	}
-	return 0, errNoSocketEntry
+	return 0, "", errNoSocketEntry
 }
 
-func findSocket(table string, local, remote netip.AddrPort) (uid uint32, found bool, err error) {
+func findSocket(table string, local, remote netip.AddrPort) (uid uint32, inode string, found bool, err error) {
 	f, err := os.Open(table)
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(bufio.NewReaderSize(f, 256<<10))
@@ -199,11 +203,11 @@ func findSocket(table string, local, remote netip.AddrPort) (uid uint32, found b
 		}
 		n, err := strconv.ParseUint(v[7], 10, 32)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s: %w", table, err)
+			return 0, "", false, fmt.Errorf("%s: %w", table, err)
 		}
-		return uint32(n), true, nil
+		return uint32(n), v[9], true, nil
 	}
-	return 0, false, sc.Err()
+	return 0, "", false, sc.Err()
 }
 
 // tableAddr reads an address of the socket tables: hex 32-bit words in
@@ -376,7 +380,8 @@ func (s safeConnector) Connect(ctx context.Context) (c driver.Conn, err error) {
 }
 
 // localConnector connects to this machine's MySQL as p: over the socket,
-// or over TCP to a listener checkListener accepts.
+// or over TCP to a listener checkListener accepts. The connection made is
+// noted for the process check (noteDialled).
 func localConnector(l Layout, p proto.ConnectParams) (driver.Connector, error) {
 	cfg := driverConfig(p, l.Socket)
 	if cfg.Net == "tcp" {
@@ -389,6 +394,17 @@ func localConnector(l Layout, p proto.ConnectParams) (driver.Connector, error) {
 			if err != nil {
 				return nil, err
 			}
+			noteDialled(ctx, c.TCPConn)
+			return c, nil
+		}
+	} else {
+		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			noteDialled(ctx, c)
 			return c, nil
 		}
 	}

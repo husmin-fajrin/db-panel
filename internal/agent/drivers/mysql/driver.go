@@ -70,6 +70,10 @@ type Driver struct {
 	monDB    *sql.DB
 	monHost  Host
 	monCreds proto.ConnectParams
+	// monPeer is the network connection under monDB, and procStuck counts
+	// the process checks past their time (process_check.go).
+	monPeer   dialled
+	procStuck atomic.Int32
 	// optFlags: the option files' read_only and super_read_only as
 	// Snapshot last read them (restart_readonly.go).
 	optFlags optionFlagsCache

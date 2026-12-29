@@ -94,6 +94,15 @@ type HealthSnapshot struct {
 	// (and from an older agent), where it means nothing.
 	StartLogChecked bool `json:"start_log_checked,omitempty"`
 
+	// ProcessCheck is the agent's answer to "is the process that answered my
+	// stored login this server's own MySQL?": ProcessSame, ProcessDifferent
+	// or ProcessUnknown, with ProcessReason one of the Process reason codes.
+	// "" while MySQL does not answer and from an agent before these fields:
+	// not checked, never "same". A report only: the agent refuses nothing
+	// on it.
+	ProcessCheck  string `json:"process_check,omitempty"`
+	ProcessReason string `json:"process_reason,omitempty"`
+
 	// ClockUnixMS is the agent's wall clock when the snapshot was taken,
 	// in Unix milliseconds; 0 from an agent before this field.
 	ClockUnixMS int64 `json:"clock_unix_ms,omitempty"`
@@ -143,6 +152,32 @@ const (
 	QuarantineRecordsOK         = "ok"
 	QuarantineRecordsUnreadable = "unreadable"
 	RootReleaseUnknown          = "unknown"
+)
+
+// The values of HealthSnapshot.ProcessCheck.
+const (
+	ProcessSame      = "same"
+	ProcessDifferent = "different"
+	ProcessUnknown   = "unknown"
+)
+
+// The values of HealthSnapshot.ProcessReason.
+const (
+	// same
+	ProcessReasonDataDir    = "data_dir"    // its working directory is the data directory
+	ProcessReasonServicePID = "service_pid" // its pid is the MySQL service's
+	// different
+	ProcessReasonOtherDataDir = "other_data_dir" // a mysqld with another directory
+	ProcessReasonNotMysqld    = "not_mysqld"     // another program
+	// unknown
+	ProcessReasonNoConnection = "no_connection"          // no connection to judge, or it closed
+	ProcessReasonNoProcess    = "no_process"             // no process found on the other end
+	ProcessReasonUnreadable   = "proc_unreadable"        // /proc could not be read
+	ProcessReasonGone         = "process_gone"           // the process ended during the check
+	ProcessReasonNoDataDir    = "no_data_dir"            // the data directory cannot be determined
+	ProcessReasonServiceUnset = "service_pid_unreadable" // the service's pid cannot be read
+	ProcessReasonTimeout      = "timeout"
+	ProcessReasonError        = "error"
 )
 
 // BackupState is what the agent read of the backup folder: the age and

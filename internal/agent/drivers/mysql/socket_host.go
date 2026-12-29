@@ -92,23 +92,41 @@ func openSocket(ctx context.Context, l Layout, p proto.ConnectParams) (*sql.DB, 
 
 // socketPeer is the uid that listens on the unix socket c is connected to.
 func socketPeer(c net.Conn) (uint32, error) {
+	cred, err := peerCredentials(c)
+	if err != nil {
+		return 0, err
+	}
+	return cred.Uid, nil
+}
+
+// peerPID is the pid that listens on the unix socket c is connected to.
+func peerPID(c net.Conn) (int, error) {
+	cred, err := peerCredentials(c)
+	if err != nil {
+		return 0, err
+	}
+	return int(cred.Pid), nil
+}
+
+// peerCredentials is SO_PEERCRED of the unix socket connection c.
+func peerCredentials(c net.Conn) (*syscall.Ucred, error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
-		return 0, errors.New("bukan sambungan soket")
+		return nil, errors.New("bukan sambungan soket")
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var cred *syscall.Ucred
 	var cerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if cerr != nil {
-		return 0, cerr
+		return nil, cerr
 	}
-	return cred.Uid, nil
+	return cred, nil
 }

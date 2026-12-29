@@ -102,8 +102,8 @@ func (s *service) pid() (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
+	pid, err := parsePID(b)
+	if err != nil {
 		return 0, false
 	}
 	return pid, s.sys.Exists("/proc/" + strconv.Itoa(pid))
