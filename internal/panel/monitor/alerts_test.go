@@ -1316,7 +1316,7 @@ func TestMasterLockExpiredFromEvent(t *testing.T) {
 	}
 	a := r.openAlert(mID, KindMasterLockExpired)
 	if a.TopologyID != topo.ID || !strings.Contains(a.Message, "tetap dikunci") || !strings.Contains(a.Message, "10.0.0.2:3306") ||
-		strings.Contains(a.Message, "Access denied") {
+		!strings.Contains(a.Message, "Pesan dari agent: kandidat tidak terjangkau: Access denied for user '…'@'…'.") {
 		t.Fatalf("kept alert = %+v", a)
 	}
 	if changed.Load() != 1 {
@@ -4097,8 +4097,8 @@ func TestBackupStaleNotFromExtrapolation(t *testing.T) {
 func TestLockKeptAlertNamesUnlockLock(t *testing.T) {
 	const t16 = `Bila promote tidak dilanjutkan, tekan "Buka kunci promote" pada pekerjaan promote itu atau di halaman master. ` +
 		`Jangan Resync kandidat selama master masih terkunci.`
-	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena kandidat 10.0.0.2:3306 belum bisa " +
-		"dipastikan; aplikasi belum bisa menulis. Periksa job promote di halaman Pekerjaan. " + t16
+	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena kandidat 10.0.0.2:3306 atau replika " +
+		"lain belum bisa dipastikan; aplikasi belum bisa menulis. Periksa job promote di halaman Pekerjaan. " + t16
 	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306"})
 	if msg != want || strings.Contains(msg, "Buka kunci master") {
 		t.Fatalf("kept notice = %q\nwant %q", msg, want)
@@ -4522,5 +4522,53 @@ func TestPromotePartialMessageStoreError(t *testing.T) {
 		"Buka halaman Pekerjaan sebentar lagi; jangan membuka master berdasarkan pesan ini."
 	if msg := r.m.partialMessage(topo, p); !strings.HasSuffix(msg, "selesai sebagian: "+wantP693) {
 		t.Errorf("message = %q\nwant %q", msg, wantP693)
+	}
+}
+
+// TestLockKeptNoticeStatesAgentCause (A5a:429): the guard keeps the lock for
+// other replicas too, so the notice shows the agent's own reason, labelled;
+// without one it blames neither server alone.
+func TestLockKeptNoticeStatesAgentCause(t *testing.T) {
+	const why = "replika 10.0.0.9:3306 (terbaca saat kunci dipasang) bisa ditulis\n'rahasia'"
+	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306", Reason: why})
+	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena sebab yang disebut agent di " +
+		"bawah ini (kandidat promote: 10.0.0.2:3306); aplikasi belum bisa menulis. Pesan dari agent: replika " +
+		"10.0.0.9:3306 (terbaca saat kunci dipasang) bisa ditulis '…'. Periksa job promote di halaman Pekerjaan. " +
+		textLockKeptUnlock
+	if msg != want {
+		t.Fatalf("kept notice = %q\nwant %q", msg, want)
+	}
+	long := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Reason: strings.Repeat("a", 5000)})
+	if strings.Count(long, "a") > maxLockReason+200 {
+		t.Fatalf("reason not bounded: %d bytes", len(long))
+	}
+}
+
+// TestLockKeptGenericKeepsSpecific (A5a:429): an event that cannot be read,
+// or one without a reason, does not replace an open notice that states it.
+func TestLockKeptGenericKeepsSpecific(t *testing.T) {
+	event := func(le proto.LockExpiredEvent) []byte {
+		b, err := json.Marshal(le)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, payload := range map[string][]byte{
+		"unreadable": []byte("{"),
+		"oversize":   []byte(strings.Repeat("h", 5<<10)),
+		"no reason":  event(proto.LockExpiredEvent{Action: "kept", Candidate: "10.0.0.2:3306"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			mID, _ := r.master("db-master")
+			r.m.HandleEvent(mID, proto.Event{Type: proto.EventLockExpired, Payload: event(proto.LockExpiredEvent{
+				Action: "kept", Candidate: "10.0.0.2:3306", Reason: "replika lain bisa ditulis"})})
+			before := r.openAlert(mID, KindMasterLockExpired)
+			r.m.HandleEvent(mID, proto.Event{Type: proto.EventLockExpired, Payload: payload})
+			if a := r.openAlert(mID, KindMasterLockExpired); a.ID != before.ID || a.Message != before.Message {
+				t.Fatalf("notice replaced:\n%q\nby\n%q", before.Message, a.Message)
+			}
+		})
 	}
 }

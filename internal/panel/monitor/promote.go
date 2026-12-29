@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -420,7 +421,10 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 		if ev.Type == proto.EventLockExpired {
 			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept})
 			msg = m.claimedNoticeOf(serverID, msg)
-			m.notice(serverID, KindMasterLockExpired, msg)
+			// An open kept notice names at least as much: it stays.
+			if _, open := m.openKeptNotice(serverID); !open {
+				m.notice(serverID, KindMasterLockExpired, msg)
+			}
 		}
 	}
 	if len(ev.Payload) > maxPromoteEventPayload {
@@ -459,6 +463,10 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			// stale, and master_lock_expired below carries the reason.
 			m.closeAlert(serverID, KindMasterLockKept, lockKeptNoHostsReason)
 		}
+		if old, open := m.openKeptNotice(serverID); open && le.Action == lockExpiredKept &&
+			agentText(le.Reason, maxLockReason) == "" && strings.Contains(old, lockKeptAgentLabel) {
+			return true // a report without a reason does not replace one with it
+		}
 		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
 		msg = m.claimedNoticeOf(serverID, msg)
 	}
@@ -466,18 +474,48 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	return true
 }
 
-// lockExpiredMessage words monitor.lockExpired; the guard's reason is left
-// out (it may carry MySQL's own error text).
+// maxLockReason bounds the guard's reason as the kept notice shows it: its
+// longest forms name five hosts and the commands for them.
+const maxLockReason = 1500
+
+// lockKeptAgentLabel precedes the guard's own reason in a kept notice.
+const lockKeptAgentLabel = " Pesan dari agent: "
+
+// openKeptNotice is the message of serverID's open master_lock_expired
+// when it says the lock is kept.
+func (m *Monitor) openKeptNotice(serverID int64) (string, bool) {
+	a, err := m.st.GetOpenAlert(KindMasterLockExpired, serverID)
+	if err != nil || !strings.HasPrefix(a.Message, lockKeptPrefix) {
+		return "", false
+	}
+	return a.Message, true
+}
+
+// lockExpiredMessage words monitor.lockExpired. A kept lock shows the
+// guard's reason as the agent's words, censored (it may carry MySQL's own
+// error text) and bounded: the guard keeps the lock for other replicas as
+// well as for the candidate, so without a reason neither is blamed alone.
 func lockExpiredMessage(le proto.LockExpiredEvent) string {
+	host := agentText(le.Candidate, maxAgentHost)
 	cand := "kandidat"
-	if c := agentText(le.Candidate, maxAgentHost); c != "" {
-		cand = "kandidat " + c
+	if host != "" {
+		cand = "kandidat " + host
 	}
 	if le.Action == lockExpiredUnlocked {
 		return "Batas waktu kunci promote di master habis dan " + cand + " masih replika: promote tidak terjadi, " +
 			"master membuka kunci sendiri dan bisa ditulisi lagi."
 	}
-	return lockKeptPrefix + cand + " belum bisa dipastikan; aplikasi belum bisa menulis. Periksa job promote di " +
+	// P937.
+	cause, words := cand+" atau replika lain belum bisa dipastikan", ""
+	if why := strings.TrimRight(agentText(redact.Quotes(le.Reason), maxLockReason), "."); why != "" {
+		// P938.
+		cause = "sebab yang disebut agent di bawah ini"
+		if host != "" {
+			cause += " (kandidat promote: " + host + ")"
+		}
+		words = lockKeptAgentLabel + why + "."
+	}
+	return lockKeptPrefix + cause + "; aplikasi belum bisa menulis." + words + " Periksa job promote di " +
 		"halaman Pekerjaan. " + textLockKeptUnlock
 }
 
@@ -567,7 +605,8 @@ const lockKeptPrefix = "Batas waktu kunci promote di master habis, tetapi master
 // notice opens a one-time notice of kind on serverID with msg. One open
 // already says the same (any master_quarantined does): nothing changes
 // (once per noticeFor); a master_lock_expired that says otherwise (kept,
-// then unlocked) is replaced.
+// then unlocked) is replaced, and a kept one whose cause changed is updated
+// in place.
 func (m *Monitor) notice(serverID int64, kind, msg string) {
 	now := m.now()
 	var ups []alertUpdate
@@ -575,6 +614,13 @@ func (m *Monitor) notice(serverID int64, kind, msg string) {
 	a, err := m.st.GetOpenAlert(kind, serverID)
 	switch {
 	case err == nil && (a.Message == msg || kind == KindMasterQuarantined):
+		m.mu.Unlock()
+		return
+	case err == nil && strings.HasPrefix(a.Message, lockKeptPrefix) && strings.HasPrefix(msg, lockKeptPrefix):
+		// Still kept: only the cause changed. The one notice stays.
+		if err := m.st.SetAlertMessage(a.ID, msg); err != nil {
+			m.log.Warn("update alert message", "server_id", serverID, "kind", kind, "err", err)
+		}
 		m.mu.Unlock()
 		return
 	case err == nil:
