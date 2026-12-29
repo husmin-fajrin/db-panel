@@ -115,13 +115,26 @@ func withOptions(l Layout, dataDir, pidFile string) Layout {
 	return l
 }
 
+// A failed second reading is made again after rereadRetryMin, then after
+// twice as long each time it fails again, at most rereadRetryMax.
+const (
+	rereadRetryMin = 30 * time.Second
+	rereadRetryMax = 5 * time.Minute
+)
+
 // rereadCache keeps the last second reading: mysqld is run again only when
-// what was observed changes, not on every report while a mismatch lasts.
+// what was observed changes, not on every report while a mismatch lasts. A
+// failed reading is kept only for its back-off: what failed once may work
+// later with nothing observed changing, and until then the answer stays
+// unknown.
 type rereadCache struct {
 	mu     sync.Mutex
 	facts  string
 	layout Layout
 	err    error
+	wait   time.Duration    // the back-off of err
+	retry  time.Time        // when err is read again
+	now    func() time.Time // nil: time.Now; tests replace it
 }
 
 // get is read's answer for facts; a nil cache reads every time. A reading
@@ -132,12 +145,25 @@ func (c *rereadCache) get(ctx context.Context, facts string, read func() (Layout
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.facts == facts {
+	now := time.Now
+	if c.now != nil {
+		now = c.now
+	}
+	same := c.facts == facts
+	if same && (c.err == nil || now().Before(c.retry)) {
 		return c.layout, c.err
 	}
 	l, err := read()
 	if ctx.Err() == nil {
-		c.facts, c.layout, c.err = facts, l, err
+		switch {
+		case err == nil:
+			c.wait = 0
+		case same && c.wait > 0:
+			c.wait = min(2*c.wait, rereadRetryMax)
+		default:
+			c.wait = rereadRetryMin
+		}
+		c.facts, c.layout, c.err, c.retry = facts, l, err, now().Add(c.wait)
 	}
 	return l, err
 }

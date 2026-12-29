@@ -483,10 +483,66 @@ func TestProcessCheckRereadOnce(t *testing.T) {
 	f.must(os.Remove(filepath.Join(f.probe.procDir, "100", "cwd")))
 	f.must(os.Symlink(third, filepath.Join(f.probe.procDir, "100", "cwd")))
 	check(3, proto.ProcessReasonOtherDataDir)
-	// A failed reading is kept too.
+	// A failed reading is kept too, for its back-off.
 	fail = true
 	f.must(os.WriteFile(part, []byte("x\n"), 0o644))
 	check(4, proto.ProcessReasonNoDataDir)
+}
+
+// A failed second reading is not kept for good: it is made again after a
+// back-off that doubles up to a bound, and one that succeeds opens the
+// answer it held back.
+func TestProcessCheckRereadRetriesFailure(t *testing.T) {
+	f := newFakeProc(t)
+	reads, fail := 0, true
+	f.fresh = func() (Layout, error) {
+		reads++
+		if fail {
+			return Layout{}, errors.New("bad option file")
+		}
+		return f.layout, nil
+	}
+	now := time.Unix(1_000_000, 0)
+	f.probe.reread = &rereadCache{now: func() time.Time { return now }}
+	f.process(100, "mysqld", f.other)
+	// after lets d pass, then asks twice: want readings in all.
+	after := func(d time.Duration, want int) {
+		t.Helper()
+		now = now.Add(d)
+		for range 2 {
+			f.want(fakeUnix, proto.ProcessUnknown, proto.ProcessReasonNoDataDir)
+		}
+		if reads != want {
+			t.Errorf("after %v: readings = %d, want %d", d, reads, want)
+		}
+	}
+	after(0, 1)
+	wait := rereadRetryMin
+	for n := 2; wait < rereadRetryMax; n++ {
+		after(wait-time.Second, n-1)
+		after(time.Second, n)
+		wait = min(2*wait, rereadRetryMax)
+	}
+	// At the bound it stays there.
+	n := reads
+	after(rereadRetryMax-time.Second, n)
+	after(time.Second, n+1)
+	after(rereadRetryMax, n+2)
+
+	fail = false
+	now = now.Add(rereadRetryMax)
+	for range 3 {
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
+	}
+	if reads != n+3 {
+		t.Errorf("readings = %d, want %d: a good reading is kept", reads, n+3)
+	}
+	// What failed before does not lengthen the next failure's back-off.
+	fail = true
+	f.process(101, "mysqld", f.other)
+	f.probe.peerPID = func(net.Conn) (int, error) { return 101, nil }
+	after(0, n+4)
+	after(rereadRetryMin, n+5)
 }
 
 func TestProcessCheckLayoutWithOptions(t *testing.T) {
