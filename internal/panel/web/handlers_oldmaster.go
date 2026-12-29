@@ -1310,7 +1310,8 @@ func (a *app) rebuildTarget(ctx context.Context, master store.Server, id int64, 
 	} else {
 		info.ApprovalNotAsked = true
 	}
-	info.ConfirmText = fmt.Sprintf("Bangun ulang %s sebagai replika %s: semua data MySQL di %s diganti salinan dari master baru.",
+	info.ConfirmText = fmt.Sprintf("Bangun ulang %s sebagai replika %s: semua data MySQL di %s dibuang; dari master baru hanya "+
+		"database yang dipilih yang disalin.",
 		srv.Name, master.Name, srv.Name)
 	if len(info.Warnings) > 0 {
 		info.ConfirmText += " " + strings.Join(info.Warnings, " ")

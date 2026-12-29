@@ -282,6 +282,9 @@ type approval struct {
 	Recheck string
 	// ServerID: the reconnect wait links to this server's page.
 	ServerID int64
+	// NotCopied: of the databases a WaitWipe approval drops, those the job
+	// does not copy again (orchestrator.NotCopied).
+	NotCopied []string
 }
 
 // approvalFor labels the approval of a job waiting for reason (the
@@ -413,6 +416,14 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		}
 		if params.WaitReason == orchestrator.WaitWipe {
 			p.WipeNames = params.WaitList
+			if skipped := orchestrator.NotCopied(params.WaitList, params.Databases); len(skipped) > 0 {
+				// P964: not every dropped database is copied again.
+				p.Approval.Label = "Ya, hapus dan salin yang dipilih"
+				p.Approval.NotCopied = skipped
+				p.Approval.Impact = "Database yang disebut di atas DIHAPUS dari " + srv.Name + ". Yang disalin ulang dari " +
+					"master hanya yang dipilih untuk pekerjaan ini. Isi yang hanya ada di server itu hilang dan tidak bisa " +
+					"dikembalikan dari panel."
+			}
 		}
 	case store.JobFailed, store.JobPartial:
 		p.CanRetry = true
@@ -902,7 +913,7 @@ func (a *app) retryWipeGroups(params jobParams) (wipeGroups, error) {
 	for _, d := range params.WipeList {
 		list = append(list, proto.DatabaseInfo{Name: d})
 	}
-	return groupWipe(list, masterInv.Databases), nil
+	return groupWipe(list, masterInv.Databases, params.Databases), nil
 }
 
 // retryView fills the retry dialog of job, on srv with steps and params.

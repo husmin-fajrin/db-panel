@@ -52,6 +52,12 @@
             <div class="modal-box">
               <h3 class="text-lg font-bold">{{.Approval.Label}}?</h3>
               {{with .Approval.Impact}}<p class="py-2 whitespace-pre-line">{{.}}</p>{{end}}
+              {{with .Approval.NotCopied}}
+              <p class="py-1 text-error">Tidak dipilih, jadi dihapus dan tidak disalin lagi (isinya di server ini hilang; salinannya di master tidak disentuh):</p>
+              <ul class="max-h-60 overflow-y-auto rounded border border-error p-2 text-sm">
+                {{range .}}<li class="mono break-all">{{dbName .}}</li>{{end}}
+              </ul>
+              {{end}}
               {{with .WipeNames}}
               <p class="py-1">Semua {{len .}} database yang dihapus:</p>
               <ul class="max-h-60 overflow-y-auto rounded border border-base-300 p-2 text-sm">
@@ -191,7 +197,7 @@
     {{/* P953: Retry dan salinan tidak akan diulang (.CopyDone). */}}
     <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi melanjutkan pekerjaan dari tahap yang berhenti, tanpa membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
     {{with .Retry}}
-    {{if or .Wipe.OnMaster .Wipe.ReplicaOnly}}
+    {{if or .Wipe.OnMaster .Wipe.NotCopied .Wipe.ReplicaOnly}}
     {{/* P961: yang disalin ulang disebut judul kelompoknya; kelompok kedua tidak disalin. */}}
     <p>{{if .CopyDone}}Database berikut sudah dibuang dari {{.Server.Name}} sebelum salinan itu:{{else}}Database berikut DIBUANG dari {{.Server.Name}}:{{end}}</p>
     {{/* P960: percobaan sebelumnya sudah sampai tahap Salin data. */}}

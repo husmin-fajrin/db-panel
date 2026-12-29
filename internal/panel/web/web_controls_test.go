@@ -316,6 +316,10 @@ func TestPrepareResyncRefreshesMasterToo(t *testing.T) {
 func TestResyncModalGroups(t *testing.T) {
 	// Names are data: markup, quotes, case and spaces stay text.
 	e, _, c := resyncGroupEnv(t, "a", "laporan", `x"><script>alert(1)</script>`, "A", "my db")
+	// The replica follows every database: a is copied again.
+	if err := e.st.SetReplicaDatabases(2, nil); err != nil {
+		t.Fatal(err)
+	}
 	rec := e.follow("/replicas/2?buka=resync", c)
 	wantCode(t, rec, http.StatusOK)
 	body := rec.Body.String()

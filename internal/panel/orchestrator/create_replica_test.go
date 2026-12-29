@@ -194,7 +194,8 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, steps := e.waitJob(id, store.JobWaiting)
-	if want := "database dari percobaan sebelumnya akan dihapus lalu disalin ulang dari master: a, b"; steps[1].Message != want {
+	if want := "database dari percobaan sebelumnya akan dihapus: a, b. Pekerjaan ini hanya menyalin database yang dipilih. " +
+		"Tidak dipilih, jadi dihapus dan tidak disalin lagi (salinannya di master tidak disentuh): b"; steps[1].Message != want {
 		t.Fatalf("waiting message = %q, want %q", steps[1].Message, want)
 	}
 	if err := approveShown(e.r, id, JobAck{Confirmed: true}); err != nil {

@@ -550,15 +550,16 @@ func (jr *jobRun) replicaPreflight(ctx context.Context, approved bool) (outcome,
 				switch {
 				case len(list) > 0 && jr.st.Resync:
 					jr.st.WaitReason, jr.st.WaitList = WaitWipe, list
-					msg = append(msg, "database berikut tidak ada di daftar yang disetujui saat Resync ulang dimulai dan "+
-						"akan ikut dihapus lalu disalin ulang dari master: "+strings.Join(nameList(list), ", "))
+					msg = append(msg, wipeWaitText("database berikut tidak ada di daftar yang disetujui saat Resync ulang "+
+						"dimulai dan akan ikut dihapus", "lalu disalin ulang dari master", list, jr.st.Databases))
 				case len(list) > 0 && jr.st.RebuildOldMaster:
 					jr.st.WaitReason, jr.st.WaitList = WaitWipe, list
-					msg = append(msg, fmt.Sprintf(wipeOldMasterText, strings.Join(nameList(list), ", ")))
+					msg = append(msg, wipeWaitText("database berikut di master lama ini akan dihapus",
+						"lalu disalin ulang dari master baru", list, jr.st.Databases))
 				case len(list) > 0:
 					jr.st.WaitReason, jr.st.WaitList = WaitWipe, list
-					msg = append(msg, "database dari percobaan sebelumnya akan dihapus lalu disalin ulang dari master: "+
-						strings.Join(nameList(list), ", "))
+					msg = append(msg, wipeWaitText("database dari percobaan sebelumnya akan dihapus",
+						"lalu disalin ulang dari master", list, jr.st.Databases))
 				default:
 					jr.st.WaitReason = WaitForeignSource
 				}
@@ -668,9 +669,28 @@ func (jr *jobRun) leftoverDatabases(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// wipeOldMasterText (T9) asks to approve the deletion of an old master's
-// databases its rebuild copies again from the new master.
-const wipeOldMasterText = "database berikut di master lama ini akan dihapus lalu disalin ulang dari master baru: %s"
+// NotCopied are the databases of list, a list to drop, that a job copying
+// selected does not copy again; selected empty means every database.
+func NotCopied(list, selected []string) []string {
+	if len(selected) == 0 {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(d string) bool { return slices.Contains(selected, d) })
+}
+
+// wipeWaitText asks to approve dropping list, the master's databases found
+// on the target (T9 for an old master). again, "copied again", is said of
+// the whole list only when the job copies all of it; otherwise P965 names
+// the ones that are dropped and not copied.
+func wipeWaitText(lead, again string, list, selected []string) string {
+	skipped := NotCopied(list, selected)
+	if len(skipped) == 0 {
+		return lead + " " + again + ": " + strings.Join(nameList(list), ", ")
+	}
+	return lead + ": " + strings.Join(nameList(list), ", ") + ". Pekerjaan ini hanya menyalin database yang dipilih. " +
+		"Tidak dipilih, jadi dihapus dan tidak disalin lagi (salinannya di master tidak disentuh): " +
+		strings.Join(nameList(skipped), ", ")
+}
 
 // hashList binds a confirmation to the exact list shown.
 func hashList(list []string) string {

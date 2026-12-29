@@ -189,19 +189,22 @@ func (a *app) prepareResync(w http.ResponseWriter, r *http.Request) {
 }
 
 // wipeGroups splits the replica's databases the way the Resync dialog shows
-// them: OnMaster are copied again from the master, ReplicaOnly exist only on
-// the replica and are lost for good.
+// them: OnMaster are copied again from the master, NotCopied are on the
+// master but not selected, so the job drops them and does not copy them, and
+// ReplicaOnly exist only on the replica and are lost for good.
 type wipeGroups struct {
 	OnMaster    []string
+	NotCopied   []string
 	ReplicaOnly []string
 	// CopyDone: see retryView.CopyDone; the groups then name no copy to come.
 	CopyDone bool
 }
 
 // groupWipe groups the replica's databases by whether the master has one of
-// the same name. Names are compared exactly (case-sensitive), as everywhere
-// a wipe list is checked.
-func groupWipe(replica, master []proto.DatabaseInfo) wipeGroups {
+// the same name and, for those, whether the job copies it (selected, empty
+// for all). Names are compared exactly (case-sensitive), as everywhere a
+// wipe list is checked.
+func groupWipe(replica, master []proto.DatabaseInfo, selected []string) wipeGroups {
 	onMaster := make(map[string]bool, len(master))
 	for _, d := range master {
 		onMaster[d.Name] = true
@@ -209,7 +212,11 @@ func groupWipe(replica, master []proto.DatabaseInfo) wipeGroups {
 	var g wipeGroups
 	for _, d := range replica {
 		if onMaster[d.Name] {
-			g.OnMaster = append(g.OnMaster, d.Name)
+			if len(orchestrator.NotCopied([]string{d.Name}, selected)) > 0 {
+				g.NotCopied = append(g.NotCopied, d.Name)
+			} else {
+				g.OnMaster = append(g.OnMaster, d.Name)
+			}
 		} else {
 			g.ReplicaOnly = append(g.ReplicaOnly, d.Name)
 		}
@@ -250,7 +257,7 @@ func (a *app) validWipeList(rep store.Replica, serverID int64, list, only []stri
 			return false, nil
 		}
 	}
-	replicaOnly := groupWipe(inv.Databases, masterInv.Databases).ReplicaOnly
+	replicaOnly := groupWipe(inv.Databases, masterInv.Databases, nil).ReplicaOnly
 	for _, name := range list {
 		if slices.Contains(replicaOnly, name) && !slices.Contains(only, name) {
 			return false, nil

@@ -1591,7 +1591,7 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		p.WipeList = append(p.WipeList, d.Name)
 	}
 	p.MasterInventoryRead = masterInv.Connected
-	p.Wipe = groupWipe(inv.Databases, masterInv.Databases)
+	p.Wipe = groupWipe(inv.Databases, masterInv.Databases, rep.Databases)
 
 	controllable := !p.Busy && canChangeDatabases(rep) // the orchestrator's rule for stop, start, relock
 	stopped := p.Health != nil && (p.Health.Status.Code == monitor.StatusStopped ||

@@ -4863,7 +4863,8 @@ Halaman server master lama memuat kotak **Master lama** dengan:
   data tertinggal dulu"); jalankan **Periksa data tertinggal** sekali lagi.
 - **Bangun ulang sebagai replika:** formulir "Buat replika" dari master
   baru dengan master lama sebagai tujuan. Semua data MySQL di master lama
-  diganti salinan dari master baru; konfirmasi menyebut koneksi aplikasi
+  dibuang, dan yang disalin dari master baru hanya database yang dipilih untuk
+  direplikasi (bila semua dipilih: semuanya); konfirmasi menyebut koneksi aplikasi
   yang masih ada dan data tertinggal yang belum diperiksa atau belum
   diamankan, lalu meminta kata sandi dan nama server. Bangun ulang juga
   butuh persetujuan root di master lama (lihat "Persetujuan di server untuk
@@ -5542,7 +5543,11 @@ sempat bisa ditulis**):
    diamankan lagi lewat panel."). Ketik kata sandi untuk melanjutkan.
 3. Bila pekerjaan lalu menunggu persetujuan (misalnya "database berikut di
    master lama ini akan dihapus lalu disalin ulang dari master baru:
-   <nama>"), tekan **Setujui**. Dialognya menampilkan peringatan yang sama.
+   <nama>"), tekan **Setujui**. Bila hanya sebagian database dipilih, pesannya
+   berbunyi "database berikut di master lama ini akan dihapus: <nama>.
+   Pekerjaan ini hanya menyalin database yang dipilih. Tidak dipilih, jadi
+   dihapus dan tidak disalin lagi (salinannya di master tidak disentuh):
+   <nama>", dan tombolnya **Ya, hapus dan salin yang dipilih**. Dialognya menampilkan peringatan yang sama.
    Bangun ulang berlanjut sampai selesai.
 
 Data tertinggal sesudah bangun ulang:
@@ -10492,7 +10497,11 @@ berurutan:
   salinan belum selesai tetapi pekerjaannya sudah sampai tahap **Salin
   data**, dialog itu juga menulis "Percobaan sebelumnya mungkin sudah
   membuang sebagian atau semua database berikut dari <server>, jadi jangan
-  mengandalkan isinya masih bisa diambil dari server ini." Tiap database kelompok
+  mengandalkan isinya masih bisa diambil dari server ini." Bila hanya sebagian
+  database disalin, database yang ada di master tetapi tidak dipilih muncul di
+  kelompok tersendiri, "ada di master tetapi tidak dipilih, tidak disalin
+  lagi: isinya di server ini hilang" (salinannya di master tidak disentuh).
+  Tiap database kelompok
   kedua harus dicentang sendiri, dan panel mencocokkannya lagi dengan
   daftar database master yang dibaca langsung tepat sebelum pemeriksaan
   awal (pekerjaan ditolak bila daftar itu tidak bisa dibaca). **Lepas
