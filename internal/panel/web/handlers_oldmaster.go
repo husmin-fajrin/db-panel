@@ -1029,8 +1029,9 @@ type rebuildInfo struct {
 	// AcceptLabel is the label of the acknowledgement the form requires
 	// ("" when the connection list is complete and empty and none is).
 	AcceptLabel string
-	// Form: see retryView.Form; always "" here.
-	Form string
+	// Form, CopyDone: see retryView; always "" and false here.
+	Form     string
+	CopyDone bool
 	// Root's approval of the rebuild on the server (spec 5.2), the box
 	// "Persetujuan di server": Approval is the agent's answer, nil when it
 	// could not be read (ApprovalErr says why, in the panel's words or,
