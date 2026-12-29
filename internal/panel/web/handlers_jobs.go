@@ -250,6 +250,13 @@ type jobParams struct {
 	RebuildOldMaster bool     `json:"rebuild_old_master"`
 	AddExisting      []string `json:"add_existing"`
 	WaitList         []string `json:"wait_list"`
+	AdminReplaced    bool     `json:"admin_replaced"`
+}
+
+// copyDoneReconnectWait: the copy is done and the job waits only for MySQL to
+// be connected again, so an approval drops nothing the applications wrote.
+func (p jobParams) copyDoneReconnectWait() bool {
+	return p.WaitReason == orchestrator.WaitReconnect && p.AdminReplaced
 }
 
 // paramsOf reads job's params; unreadable params read as none.
@@ -509,7 +516,10 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 			a.serverName(pp.CandidateServerID), a.serverName(params.MasterServerID))
 	}
 	if p.CanApprove && p.DropsData && params.RebuildOldMaster && job.Kind == orchestrator.KindCreateReplica {
-		p.ApproveConns = &retryView{Server: srv, AcceptLabel: acceptLabel(a.connectionsOf(r.Context(), srv)), Form: "form-setujui"}
+		p.ApproveConns = &retryView{Server: srv, Form: "form-setujui"}
+		if !params.copyDoneReconnectWait() {
+			p.ApproveConns.AcceptLabel = acceptLabel(a.connectionsOf(r.Context(), srv))
+		}
 		if p.ApproveConns.Warnings, err = a.unsettledWarnings(srv); err != nil {
 			a.internalError(w, "leftover warnings", err)
 			return

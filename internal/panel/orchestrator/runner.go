@@ -1266,7 +1266,10 @@ func (r *Runner) confirmDrop(j store.Job, ack JobAck, retry, connsClear bool) er
 	// The rebuild of an old master drops what its applications still
 	// write: an Approve, like a Retry and the job's start, needs its
 	// connections read again and clear, or acknowledged (SP-1).
-	if j.Kind == KindCreateReplica && st.RebuildOldMaster && !ack.AcceptConnections && !connsClear {
+	// Once the copy is done and only reconnecting MySQL is left, an Approve
+	// drops nothing and the page asks no acknowledgement.
+	reconnectOnly := !retry && st.WaitReason == WaitReconnect && st.AdminReplaced
+	if j.Kind == KindCreateReplica && st.RebuildOldMaster && !reconnectOnly && !ack.AcceptConnections && !connsClear {
 		return ErrConnectionsRemain
 	}
 	if err := r.launchRefused(j.ID); err != nil {

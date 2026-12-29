@@ -1328,3 +1328,38 @@ func TestMasterPageClaimedWithoutJob(t *testing.T) {
 	rec = e.do("GET", "/masters/1", nil, c)
 	wantNoBody(t, rec, "unlock-master", "data-claimed-box", "data-lock-claimed-warn")
 }
+
+// TestApproveAfterCopyAsksNoConnectionTick (A5a:280): once the copy is done
+// and only reconnecting MySQL is left, nothing of the old master's data is
+// dropped, so the approval neither warns of it nor asks the tick. Every
+// other wait of the rebuild still asks.
+func TestApproveAfterCopyAsksNoConnectionTick(t *testing.T) {
+	for i, c := range []struct {
+		name, state string
+		asks        bool
+	}{
+		{"reconnect after copy", `"wait_reason":"reconnect","admin_replaced":true`, false},
+		{"reconnect before copy", `"wait_reason":"reconnect"`, true},
+		{"wipe", `"wait_reason":"wipe"`, true},
+		{"wipe, admin replaced", `"wait_reason":"wipe","admin_replaced":true`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, f, _ := controlEnv(t)
+			cookie := e.cookie()
+			id := strings.Repeat(fmt.Sprintf("%x", i+10), 32)
+			storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1,
+				`{"master_server_id":2,"rebuild_old_master":true,`+c.state+`}`, store.JobWaiting, "Periksa master", "Periksa server tujuan")
+			f.drops = map[string]bool{id: true}
+			f.connections = map[int64]proto.ConnectionsResult{1: {Typed: true, TakenAt: time.Now(),
+				Rows: []proto.ConnectionRow{{Host: "10.0.0.9", User: "app", Count: 2, Kind: "sql"}}}}
+			rec := e.do("GET", "/jobs/"+id, nil, cookie)
+			wantCode(t, rec, http.StatusOK)
+			if c.asks {
+				wantBody(t, rec, `name="accept_connections"`, "akan kehilangan semua yang ditulisnya")
+			} else {
+				wantNoBody(t, rec, `name="accept_connections"`, "akan kehilangan semua yang ditulisnya")
+				wantBody(t, rec, "Sudah saya hubungkan ulang")
+			}
+		})
+	}
+}

@@ -404,6 +404,22 @@ func TestApproveRebuildRechecksConnections(t *testing.T) {
 		t.Fatalf("Approve with unreadable connections = %v, want ErrConnectionsRemain", err)
 	}
 
+	// Only reconnecting MySQL is left after the copy (A5a:280): the approval
+	// drops nothing and asks no acknowledgement, though connections remain.
+	// The same wait before the copy still asks.
+	g.m.reply("mysql.connections", proto.ConnectionsResult{Rows: []proto.ConnectionRow{row}, Typed: true, TakenAt: time.Now()})
+	for _, copied := range []bool{false, true} {
+		e.setState(id, func(st *jobState) { st.WaitReason, st.AdminReplaced = WaitReconnect, copied })
+		j, _, _ := e.st.GetJob(id)
+		if err := e.r.confirmDrop(j, JobAck{Confirmed: true}, false, false); copied != (err == nil) {
+			t.Fatalf("confirmDrop, copied %v = %v", copied, err)
+		}
+		if err := e.r.confirmDrop(j, JobAck{Confirmed: true}, true, false); !errors.Is(err, ErrConnectionsRemain) && !errors.Is(err, ErrConfirmStale) {
+			t.Fatalf("Ulangi, copied %v = %v, want still refused", copied, err)
+		}
+	}
+	e.setState(id, func(st *jobState) { st.WaitReason, st.AdminReplaced = WaitWipe, false })
+
 	scriptReplicaTarget(g.m, "db-master", "clone")
 	if err := approveShown(e.r, id, JobAck{Confirmed: true, AcceptConnections: true}); err != nil {
 		t.Fatalf("acknowledged approval: %v", err)

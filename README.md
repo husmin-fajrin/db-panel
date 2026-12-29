@@ -4821,7 +4821,9 @@ Halaman server master lama memuat kotak **Master lama** dengan:
   koneksinya tidak bisa dipastikan); tanpa centang itu bangun ulang
   ditolak dan tidak ada yang dimulai. Panel membaca ulang daftar koneksi
   saat pekerjaan dimulai dan saat **Ulangi**, dan menolak tanpa centang
-  bila koneksi muncul lagi. Setelah bangun ulang, agent melepas kunci
+  bila koneksi muncul lagi. Bila salinan sudah selesai dan pekerjaan hanya
+  menunggu MySQL dihubungkan ulang, persetujuannya tidak meminta centang itu:
+  tidak ada lagi data yang dibuang. Setelah bangun ulang, agent melepas kunci
   start (di atas) begitu MySQL-nya terbukti menyimpan baca-saja. Berkas yang sudah
   diamankan tidak ikut dihapus: setelah bangun ulang daftarnya tetap
   tampil di halaman server itu, dengan **Unduh** dan **Hapus**, sampai
