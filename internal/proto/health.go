@@ -165,7 +165,7 @@ const (
 const (
 	// same
 	ProcessReasonDataDir    = "data_dir"    // its working directory is the data directory
-	ProcessReasonServicePID = "service_pid" // its pid is the MySQL service's
+	ProcessReasonServicePID = "service_pid" // its pid is the service's MainPID
 	// different
 	ProcessReasonOtherDataDir = "other_data_dir" // a mysqld with another directory
 	ProcessReasonNotMysqld    = "not_mysqld"     // another program
@@ -176,6 +176,8 @@ const (
 	ProcessReasonGone         = "process_gone"           // the process ended during the check
 	ProcessReasonNoDataDir    = "no_data_dir"            // the data directory cannot be determined
 	ProcessReasonServiceUnset = "service_pid_unreadable" // the service's pid cannot be read
+	ProcessReasonPIDFileOnly  = "pid_file_only"          // only the pid file says it is the service
+	ProcessReasonStartOptions = "start_options"          // its start options leave it open
 	ProcessReasonTimeout      = "timeout"
 	ProcessReasonError        = "error"
 )

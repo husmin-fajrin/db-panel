@@ -913,7 +913,8 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			if monitor.Live(v, p.Online, a.Now(), a.monitorSettings().StaleAfter) {
 				p.ReplicaPortsFull = replicaPortsFullLine(v.Snap)
 				p.StartLogUnread = startLogUnreadLine(srv.Name, v.Snap)
-				p.ProcessUnknown = processUnknownLine(v.Snap)
+				_, err := a.Store.GetOpenAlert(monitor.KindMySQLOtherInstance, srv.ID)
+				p.ProcessUnknown = processUnknownLine(v.Snap, err == nil)
 			}
 			if srv.Role == store.RoleMaster && v.Snap != nil && v.Snap.MySQLOK && a.Hub.IsOnline(srv.ID) {
 				// The leftover lock marker (P418, or P418a while it refuses
@@ -1342,6 +1343,13 @@ const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak 
 const textProcessUnknown = "Agent belum bisa memeriksa proses MySQL mana yang ia sambungi di server ini (%s). " +
 	"Ini saja bukan tanda kerusakan."
 
+// textProcessStillOther is P968: that line while the alert
+// mysql_other_instance is open; %s as in P957.
+const textProcessStillOther = "Agent belum bisa memeriksa ulang proses MySQL mana yang ia sambungi di server ini " +
+	"(%s). Peringatan Agent tersambung ke MySQL lain tetap ada: ia hanya tertutup bila pemeriksaan menjawab " +
+	"bahwa itu MySQL layanan server ini. Agent memeriksa lagi pada setiap laporan saat MySQL terbaca, jadi " +
+	"sebab di atas harus hilang dulu di server itu."
+
 // processReasonWords is P959: why the process check could not answer. The
 // agent sends a code; its own string is never shown.
 var processReasonWords = map[string]string{
@@ -1353,18 +1361,23 @@ var processReasonWords = map[string]string{
 	proto.ProcessReasonServiceUnset: "nomor proses layanan MySQL tidak bisa dibaca",
 	proto.ProcessReasonTimeout:      "pemeriksaan tidak selesai tepat waktu",
 	proto.ProcessReasonError:        "pemeriksaan gagal",
+	proto.ProcessReasonPIDFileOnly:  "hanya berkas pid layanan yang menunjuk proses itu, sedangkan folder datanya lain",
+	proto.ProcessReasonStartOptions: "opsi saat proses itu dijalankan tidak cukup untuk memastikannya",
 }
 
-// processUnknownLine is P957 for a report whose check says "unknown", ""
-// otherwise: "same", "different" (its alert says it) and no field (not
-// checked) show nothing.
-func processUnknownLine(snap *proto.HealthSnapshot) string {
+// processUnknownLine is P957 for a report whose check says "unknown" (P968
+// while the other-MySQL alert is open), "" otherwise: "same", "different"
+// (its alert says it) and no field (not checked) show nothing.
+func processUnknownLine(snap *proto.HealthSnapshot, otherOpen bool) string {
 	if snap == nil || snap.ProcessCheck != proto.ProcessUnknown {
 		return ""
 	}
 	words, ok := processReasonWords[snap.ProcessReason]
 	if !ok {
 		words = "sebab tidak diketahui"
+	}
+	if otherOpen {
+		return fmt.Sprintf(textProcessStillOther, words)
 	}
 	return fmt.Sprintf(textProcessUnknown, words)
 }

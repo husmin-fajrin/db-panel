@@ -74,6 +74,8 @@ type Driver struct {
 	// the process checks past their time (process_check.go).
 	monPeer   dialled
 	procStuck atomic.Int32
+	// procLogged is the last answer and reason logged.
+	procLogged atomic.Value
 	// optFlags: the option files' read_only and super_read_only as
 	// Snapshot last read them (restart_readonly.go).
 	optFlags optionFlagsCache

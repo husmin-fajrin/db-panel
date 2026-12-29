@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,8 +45,19 @@ func TestOtherMySQLAlert(t *testing.T) {
 	r.clk.Add(3 * time.Minute)
 	seen = r.clk.Now()
 	set(proto.ProcessDifferent, proto.ProcessReasonNotMysqld, true)
-	want = fmt.Sprintf(textOtherInstance, seen.Local().Format("02-01 15:04"))
+	want = fmt.Sprintf(textOtherNotMySQL, seen.Local().Format("02-01 15:04"))
 	r.wantAlerts(mID, KindMySQLOtherInstance, 1, true)
+	if got := r.openAlert(mID, KindMySQLOtherInstance).Message; got != want {
+		t.Errorf("not mysqld: message = %q, want %q", got, want)
+	}
+	// Neither promises that the panel fixes it, and both start outside it.
+	for _, text := range []string{textOtherInstance, textOtherNotMySQL} {
+		for _, part := range []string{"Panel tidak punya tombol", "di luar panel", "dipakai aplikasi", "baru kemudian"} {
+			if !strings.Contains(text, part) {
+				t.Errorf("text lacks %q: %s", part, text)
+			}
+		}
+	}
 	for _, later := range []struct {
 		check, reason string
 		mysqlOK       bool

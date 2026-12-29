@@ -624,7 +624,11 @@ var alertRules = []alertRule{
 			if v.Snap == nil || v.Snap.ProcessCheck != proto.ProcessDifferent {
 				return false, ""
 			}
-			return true, fmt.Sprintf(textOtherInstance, v.ReceivedAt.Local().Format("02-01 15:04"))
+			text := textOtherInstance
+			if v.Snap.ProcessReason == proto.ProcessReasonNotMysqld {
+				text = textOtherNotMySQL
+			}
+			return true, fmt.Sprintf(text, v.ReceivedAt.Local().Format("02-01 15:04"))
 		},
 		close: func(v View, _ ruleCtx) bool {
 			return v.Snap != nil && v.Snap.ProcessCheck == proto.ProcessSame
@@ -636,13 +640,20 @@ var alertRules = []alertRule{
 // textOtherInstance is P956: the message of mysql_other_instance; %s is
 // the time of the last report that said so.
 const textOtherInstance = "Agent di server ini tersambung ke MySQL yang bukan MySQL layanan server ini (folder datanya " +
-	"bukan folder data layanan), jadi kunci dan pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda " +
-	"dari yang dipakai aplikasi. Bila MySQL layanan server ini mati, nyalakan dulu, sesudah mengikuti peringatan lain " +
-	"di halaman server ini, bila ada. Lalu di halaman server ini, kartu MySQL, pakai Hubungkan MySQL (tombol " +
-	"Hubungkan ulang bila ada) dengan Host dan Port dikosongkan, sehingga agent memakai soket MySQL layanan. Bila " +
-	"peringatan ini tetap ada sesudah itu, soket itu pun dijawab MySQL atau program lain: periksa di server itu " +
-	"dengan sudo ss -xlp dan sudo ss -ltnp, dan jangan hentikan apa pun sebelum pasti MySQL mana yang dipakai " +
-	"aplikasi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir yang menyatakan ini: %s."
+	"bukan folder data layanan), " + textOtherRest
+
+// textOtherNotMySQL is P967: that message when what answers is not mysqld.
+const textOtherNotMySQL = "Yang menjawab di alamat MySQL yang dipakai agent di server ini bukan MySQL (misalnya " +
+	"proxy atau penerus port milik container), " + textOtherRest
+
+// textOtherRest is what P956 and P967 share. The panel cannot know which
+// MySQL the applications use, so it promises no fix of its own.
+const textOtherRest = "jadi kunci dan pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda dari " +
+	"yang dipakai aplikasi. Panel tidak punya tombol untuk memperbaiki ini. Langkah pertama dikerjakan di luar " +
+	"panel: pastikan MySQL mana yang sebenarnya dipakai aplikasi di server ini. Sesudah itu jadikan MySQL itu " +
+	"layanan MySQL server ini (atau hentikan yang lain lalu nyalakan layanan), dan baru kemudian pakai " +
+	"Hubungkan MySQL lagi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir yang menyatakan " +
+	"ini: %s."
 
 // backupReportCurrent: the master's last report may be judged as now (its
 // newest file's age extrapolated from it): the agent is connected and the

@@ -42,18 +42,13 @@ const (
 // checked here for the report).
 func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	h, err := d.host()
+	var peer net.Conn
 	var s proto.HealthSnapshot
 	var persisted *flagValues
 	if err != nil {
 		s.MySQLError = notConnected
 	} else {
-		var peer net.Conn
 		s, persisted, peer = d.mysqlHealth(ctx, h)
-		// Which process answered that reading: a report only, after
-		// monMu is released (process_check.go).
-		if s.MySQLOK {
-			s.ProcessCheck, s.ProcessReason = d.processCheck(ctx, h.Layout(), peer)
-		}
 	}
 	s.AgentVersion = version.Version
 	s.RolePin, s.SourcePin, s.PinError = d.pins.Report()
@@ -90,6 +85,12 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 			datadir = h.Layout().DataDir
 		}
 		s.DiskTotal, s.DiskFree, s.MemTotal, s.MemAvailable, s.Load1 = systemStats(d.Sys, datadir)
+	}
+	// Last, so that a slow check widens no gap between the readings above:
+	// which process answered MySQL's. A report only, outside monMu
+	// (process_check.go).
+	if s.MySQLOK {
+		s.ProcessCheck, s.ProcessReason = d.processCheck(ctx, h.Layout(), peer)
 	}
 	return s
 }

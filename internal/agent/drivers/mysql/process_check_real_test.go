@@ -82,7 +82,8 @@ func TestProcessCheckRealDifferentSocket(t *testing.T) {
 	own := testmysql.Start(t, testmysql.Options{})
 	second := testmysql.Start(t, testmysql.Options{})
 	l := own.Layout()
-	l.Socket = second.Socket // the second MySQL answers on the agent's address
+	l.Socket = second.Socket             // the second MySQL answers on the agent's address
+	defer mysql.SetRediscoverLayout(l)() // not the one of this machine's MySQL
 	d := pcDriver(own, l, pcSocket)
 	pcWant(t, "a second mysqld beside the service's", d, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
 	own.Stop(t) // and with the service's MySQL dead, its pid file gone
@@ -92,6 +93,7 @@ func TestProcessCheckRealDifferentSocket(t *testing.T) {
 func TestProcessCheckRealDifferentTCP(t *testing.T) {
 	own := testmysql.Start(t, testmysql.Options{})
 	second := testmysql.Start(t, testmysql.Options{})
+	defer mysql.SetRediscoverLayout(own.Layout())() // not the one of this machine's MySQL
 	d := pcDriver(own, own.Layout(), pcTCP(t, second))
 	pcWant(t, "a second mysqld beside the service's", d, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
 	own.Stop(t)
@@ -114,9 +116,22 @@ func TestProcessCheckRealUnknownDataDir(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	l := inst.Layout()
 	l.DataDir = ""
-	pcWant(t, "the pid file still names it", pcDriver(inst, l, pcSocket), proto.ProcessSame, proto.ProcessReasonServicePID)
+	defer mysql.SetRediscoverLayout(l)()
+	pcWant(t, "the pid file names it", pcDriver(inst, l, pcSocket), proto.ProcessUnknown, proto.ProcessReasonNoDataDir)
 	l.PIDFile = ""
 	pcWant(t, "nothing to compare with", pcDriver(inst, l, pcSocket), proto.ProcessUnknown, proto.ProcessReasonNoDataDir)
+}
+
+// The data directory moved, the old folder still there, since the agent read
+// the layout.
+func TestProcessCheckRealMovedDataDir(t *testing.T) {
+	old := testmysql.Start(t, testmysql.Options{})
+	now := testmysql.Start(t, testmysql.Options{})
+	stale := now.Layout()
+	stale.DataDir, stale.PIDFile = old.DataDir, old.Layout().PIDFile
+	old.Stop(t)
+	defer mysql.SetRediscoverLayout(now.Layout())()
+	pcWant(t, "moved data directory", pcDriver(now, stale, pcSocket), proto.ProcessSame, proto.ProcessReasonDataDir)
 }
 
 // A check that panics costs its answer, not the health report.

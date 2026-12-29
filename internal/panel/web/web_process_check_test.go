@@ -39,6 +39,8 @@ func TestServerPageShowsUncheckedMySQL(t *testing.T) {
 		proto.ProcessReasonServiceUnset: "nomor proses layanan MySQL tidak bisa dibaca",
 		proto.ProcessReasonTimeout:      "pemeriksaan tidak selesai tepat waktu",
 		proto.ProcessReasonError:        "pemeriksaan gagal",
+		proto.ProcessReasonPIDFileOnly:  "hanya berkas pid layanan yang menunjuk proses itu",
+		proto.ProcessReasonStartOptions: "opsi saat proses itu dijalankan",
 		"<script>":                      "sebab tidak diketahui",
 	} {
 		view(proto.ProcessUnknown, reason, time.Now())
@@ -50,6 +52,14 @@ func TestServerPageShowsUncheckedMySQL(t *testing.T) {
 		view(check, "", time.Now())
 		wantNoBody(t, get(), "data-process-unknown", "esuai dengan MySQL", "proses MySQL mana")
 	}
+	// With the alert open, the line says that it stays and what closes it.
+	view(proto.ProcessUnknown, proto.ProcessReasonTimeout, time.Now())
+	wantNoBody(t, get(), "tetap ada: ia hanya tertutup")
+	if _, err := e.st.OpenAlert(store.Alert{Kind: monitor.KindMySQLOtherInstance, ServerID: 1, OpenedAt: time.Now(), Message: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, get(), "data-process-unknown", "pemeriksaan tidak selesai tepat waktu",
+		"tetap ada: ia hanya tertutup bila pemeriksaan menjawab")
 	view(proto.ProcessUnknown, proto.ProcessReasonTimeout, time.Now().Add(-time.Hour))
 	wantNoBody(t, get(), "data-process-unknown")
 }

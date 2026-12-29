@@ -3,10 +3,12 @@ package mysql
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ type fakeProc struct {
 	pidFile string
 	layout  Layout
 	probe   processProbe
+	fresh   func() (Layout, error) // nil: the layout read again is layout
 }
 
 func newFakeProc(t *testing.T) *fakeProc {
@@ -42,6 +45,12 @@ func newFakeProc(t *testing.T) *fakeProc {
 		inode:   func(net.Conn) (string, error) { return "555", nil },
 		open:    func(net.Conn) bool { return true },
 		mainPID: func(context.Context, Layout) (int, error) { return 0, nil },
+	}
+	f.probe.layout = func(context.Context) (Layout, error) {
+		if f.fresh != nil {
+			return f.fresh()
+		}
+		return f.layout, nil
 	}
 	return f
 }
@@ -80,6 +89,12 @@ func (f *fakeProc) process(pid int, comm, cwd string, inodes ...string) {
 		f.must(os.Symlink("socket:["+n+"]", filepath.Join(f.dir(pid), "fd", strconv.Itoa(i+3))))
 	}
 	f.stat(pid, "7000")
+	f.cmdline(pid, "/usr/sbin/mysqld", "--defaults-file=/elsewhere/my.cnf")
+}
+
+func (f *fakeProc) cmdline(pid int, args ...string) {
+	f.t.Helper()
+	f.must(os.WriteFile(filepath.Join(f.dir(pid), "cmdline"), []byte(strings.Join(args, "\x00")+"\x00"), 0o644))
 }
 
 func (f *fakeProc) want(c net.Conn, result, reason string) {
@@ -111,11 +126,16 @@ func TestProcessCheckSame(t *testing.T) {
 		f.process(100, "mysqld", f.dataDir)
 		f.want(fakeUnix, proto.ProcessSame, proto.ProcessReasonDataDir)
 	})
-	t.Run("pid file", func(t *testing.T) {
+	// I2a: the data directory moved since the agent read the layout.
+	t.Run("moved data directory", func(t *testing.T) {
 		f := newFakeProc(t)
+		moved := f.layout
+		moved.DataDir = f.other
+		f.fresh = func() (Layout, error) { return moved, nil }
 		f.process(100, "mysqld", f.other)
-		f.must(os.WriteFile(f.pidFile, []byte("100\n"), 0o644))
-		f.want(fakeUnix, proto.ProcessSame, proto.ProcessReasonServicePID)
+		f.want(fakeUnix, proto.ProcessSame, proto.ProcessReasonDataDir)
+		f.must(os.RemoveAll(f.dataDir)) // the old folder gone too
+		f.want(fakeUnix, proto.ProcessSame, proto.ProcessReasonDataDir)
 	})
 	t.Run("systemd MainPID", func(t *testing.T) {
 		f := newFakeProc(t)
@@ -149,6 +169,35 @@ func TestProcessCheckDifferent(t *testing.T) {
 		f.process(100, "docker-proxy", f.other, "555")
 		f.unreadable(1, "init")
 		f.want(fakeTCP, proto.ProcessDifferent, proto.ProcessReasonNotMysqld)
+	})
+	// With systemd's main process read, the pid file is not asked.
+	t.Run("the pid file beside a main process", func(t *testing.T) {
+		f := newFakeProc(t)
+		f.layout.ServiceKind = ServiceSystemd
+		f.probe.mainPID = func(context.Context, Layout) (int, error) { return 4242, nil }
+		f.process(100, "mysqld", f.other)
+		f.must(os.WriteFile(f.pidFile, []byte("100\n"), 0o644))
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
+		f.must(os.WriteFile(f.pidFile, []byte("garbage"), 0o644))
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
+	})
+	// The service is down (MainPID 0): a mysqld that wrote its pid file is
+	// still not it.
+	t.Run("pid file of a service that is down", func(t *testing.T) {
+		f := newFakeProc(t)
+		f.layout.ServiceKind = ServiceSystemd
+		f.process(100, "mysqld", f.other)
+		f.must(os.WriteFile(f.pidFile, []byte("100\n"), 0o644))
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
+	})
+	// A second instance with its own option file, whatever else it says.
+	t.Run("own option file and data directory", func(t *testing.T) {
+		f := newFakeProc(t)
+		f.process(100, "mysqld", f.other)
+		f.cmdline(100, "mysqld", "--defaults-file="+f.other+"/my.cnf", "--datadir="+f.other)
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
+		f.cmdline(100, "mysqld", "--no-defaults", "--datadir="+f.other)
+		f.want(fakeUnix, proto.ProcessDifferent, proto.ProcessReasonOtherDataDir)
 	})
 	t.Run("holder is not mysqld", func(t *testing.T) {
 		f := newFakeProc(t)
@@ -220,6 +269,47 @@ func TestProcessCheckUnknown(t *testing.T) {
 	with("data directory missing", fakeUnix, proto.ProcessReasonNoDataDir, func(f *fakeProc) {
 		f.layout.DataDir = f.other + "-missing"
 	})
+	// I1: the pid file never says same. A mysqld started by hand from the
+	// service's option file writes it.
+	with("only the pid file names it", fakeUnix, proto.ProcessReasonPIDFileOnly, func(f *fakeProc) {
+		f.must(os.WriteFile(f.pidFile, []byte("100\n"), 0o644))
+	})
+	with("only the pid file of the layout read again names it", fakeUnix, proto.ProcessReasonPIDFileOnly, func(f *fakeProc) {
+		moved := f.layout
+		moved.PIDFile = f.pidFile + "-new"
+		f.must(os.WriteFile(moved.PIDFile, []byte("100\n"), 0o644))
+		f.fresh = func() (Layout, error) { return moved, nil }
+	})
+	with("pid file names it, no data directory", fakeUnix, proto.ProcessReasonNoDataDir, func(f *fakeProc) {
+		f.must(os.WriteFile(f.pidFile, []byte("100\n"), 0o644))
+		f.layout.DataDir = ""
+	})
+	// I2: a command line that names the directory itself, on the service's
+	// option files, is not proof of another MySQL.
+	with("data directory given on the command line", fakeUnix, proto.ProcessReasonStartOptions, func(f *fakeProc) {
+		f.cmdline(100, "/usr/sbin/mysqld", "--user=mysql", "--datadir="+f.other)
+	})
+	with("an extra option file", fakeUnix, proto.ProcessReasonStartOptions, func(f *fakeProc) {
+		f.cmdline(100, "mysqld", "--defaults-extra-file=/x.cnf")
+	})
+	with("the service's option file and a data directory of its own", fakeUnix, proto.ProcessReasonStartOptions, func(f *fakeProc) {
+		cnf := filepath.Join(f.other, "my.cnf")
+		f.must(os.WriteFile(cnf, nil, 0o644))
+		f.layout.ConfigFiles = []string{cnf}
+		f.cmdline(100, "mysqld", "--defaults-file="+cnf, "--datadir", f.other)
+	})
+	with("a relative data directory", fakeUnix, proto.ProcessReasonStartOptions, func(f *fakeProc) {
+		f.cmdline(100, "mysqld", "--datadir=data")
+	})
+	with("no command line", fakeUnix, proto.ProcessReasonStartOptions, func(f *fakeProc) {
+		f.must(os.WriteFile(filepath.Join(f.dir(100), "cmdline"), nil, 0o644))
+	})
+	with("command line too long", fakeUnix, proto.ProcessReasonUnreadable, func(f *fakeProc) {
+		f.cmdline(100, "mysqld", strings.Repeat("x", maxCmdline))
+	})
+	with("the layout cannot be read again", fakeUnix, proto.ProcessReasonNoDataDir, func(f *fakeProc) {
+		f.fresh = func() (Layout, error) { return Layout{}, errors.New("no mysqld") }
+	})
 	with("pid file unreadable", fakeUnix, proto.ProcessReasonServiceUnset, func(f *fakeProc) {
 		f.must(os.WriteFile(f.pidFile, []byte("not a pid"), 0o644))
 	})
@@ -239,13 +329,13 @@ func TestProcessCheckBounded(t *testing.T) {
 	defer func() { runProcessCheck, processCheckWait = oldRun, oldWait }()
 
 	d := &Driver{}
-	runProcessCheck = func(context.Context, *Driver, Layout, net.Conn) (string, string) { panic("boom") }
+	runProcessCheck = func(context.Context, *Driver, Layout, net.Conn, *processSeen) (string, string) { panic("boom") }
 	if r, why := d.processCheck(context.Background(), Layout{}, nil); r != proto.ProcessUnknown || why != proto.ProcessReasonError {
 		t.Errorf("after a panic: %q, %q", r, why)
 	}
 
 	release, started := make(chan struct{}), make(chan struct{}, 2)
-	runProcessCheck = func(context.Context, *Driver, Layout, net.Conn) (string, string) {
+	runProcessCheck = func(context.Context, *Driver, Layout, net.Conn, *processSeen) (string, string) {
 		started <- struct{}{}
 		<-release
 		return proto.ProcessSame, proto.ProcessReasonDataDir
@@ -259,5 +349,55 @@ func TestProcessCheckBounded(t *testing.T) {
 	close(release)
 	if n := len(started); n != 1 {
 		t.Errorf("checks started while one hung = %d, want 1", n)
+	}
+}
+
+// The answer is logged once for each change of it, with what decided, and
+// never with the process's command line.
+func TestProcessCheckLoggedOncePerChange(t *testing.T) {
+	oldRun := runProcessCheck
+	defer func() { runProcessCheck = oldRun }()
+	var out strings.Builder
+	d := &Driver{Logger: slog.New(slog.NewTextHandler(&out, nil))}
+	f := newFakeProc(t)
+	f.process(100, "mysqld", f.other, "555")
+	f.cmdline(100, "mysqld", "--defaults-file=/x", "--password=rahasia")
+	runProcessCheck = func(ctx context.Context, _ *Driver, l Layout, c net.Conn, seen *processSeen) (string, string) {
+		p := f.probe
+		p.seen = seen
+		return p.check(ctx, l, c)
+	}
+	for range 3 {
+		d.processCheck(context.Background(), f.layout, fakeUnix)
+	}
+	line := out.String()
+	if n := strings.Count(line, "\n"); n != 1 {
+		t.Fatalf("lines after three equal answers = %d:\n%s", n, line)
+	}
+	for _, want := range []string{"level=WARN", "answer=different", "reason=other_data_dir", "source=holder",
+		"pid=100", "comm=mysqld", f.other, f.dataDir, "cwd_id=", "datadir_id=", "main_pid=0", "pid_file_pid=0"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line lacks %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "rahasia") {
+		t.Errorf("the command line is in the log: %s", line)
+	}
+	// A name made to forge a line stays inside its value.
+	f.must(os.WriteFile(filepath.Join(f.dir(100), "comm"), []byte("x\nanswer=same\n"), 0o644))
+	out.Reset()
+	d.procLogged.Store("")
+	d.processCheck(context.Background(), f.layout, fakeUnix)
+	if n := strings.Count(out.String(), "\n"); n != 1 || !strings.Contains(out.String(), `comm="x\nanswer=same"`) {
+		t.Errorf("hostile name:\n%s", out.String())
+	}
+	out.Reset()
+	d.procLogged.Store("different/not_mysqld")
+	f.must(os.WriteFile(filepath.Join(f.dir(100), "comm"), []byte("mysqld\n"), 0o644))
+	f.layout.DataDir = f.other
+	d.processCheck(context.Background(), f.layout, fakeUnix)
+	d.processCheck(context.Background(), f.layout, fakeUnix)
+	if n := strings.Count(out.String(), "\n"); n != 1 || !strings.Contains(out.String(), "answer=same") {
+		t.Errorf("lines after the change = %d:\n%s", n, out.String())
 	}
 }

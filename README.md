@@ -573,37 +573,50 @@ Kata sandi MySQL yang Anda ketik melintas jaringan lewat HTTPS
 **Satu server, satu layanan MySQL.** Itu pemasangan yang didukung. Setiap
 kali melapor, agent memeriksa proses mana yang menjawab akun tersimpannya:
 apakah proses itu bekerja di folder data layanan MySQL server ini, atau
-memang proses layanan itu. Bila bukan (misalnya Port yang diisi milik MySQL
-kedua, atau port yang diterbitkan kontainer), panel membuka peringatan
-**Agent tersambung ke MySQL lain** (di Telegram: "agent tersambung ke
-MySQL lain"), yang tidak bisa dibungkam dengan Jangan ganggu. Panel tidak
-menolak perintah apa pun karena pemeriksaan ini. Isi peringatannya: "Agent
-di server ini tersambung ke MySQL yang bukan MySQL layanan server ini
-(folder datanya bukan folder data layanan), jadi kunci dan pemeriksaan panel
-di server ini bisa berlaku pada MySQL yang berbeda dari yang dipakai
-aplikasi. Bila MySQL layanan server ini mati, nyalakan dulu, sesudah
-mengikuti peringatan lain di halaman server ini, bila ada. Lalu di halaman
-server ini, kartu MySQL, pakai Hubungkan MySQL (tombol Hubungkan ulang bila
-ada) dengan Host dan Port dikosongkan, sehingga agent memakai soket MySQL
-layanan. Bila peringatan ini tetap ada sesudah itu, soket itu pun dijawab
-MySQL atau program lain: periksa di server itu dengan sudo ss -xlp dan sudo
-ss -ltnp, dan jangan hentikan apa pun sebelum pasti MySQL mana yang dipakai
-aplikasi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir
-yang menyatakan ini: <waktu>." Bila MySQL yang lain itu yang ingin dikelola
-panel, jadikan ia layanan MySQL server itu. Peringatan tertutup begitu
-laporan berikutnya menyatakan prosesnya sesuai; laporan yang tidak bisa
-memeriksa, atau tidak ada, tidak menutupnya.
+memang proses utama layanan itu menurut systemd. Sebelum menjawab "bukan",
+agent membaca ulang pengaturan MySQL layanan dan opsi saat proses itu
+dijalankan; bila masih ada kemungkinan itu MySQL layanan (misalnya folder data
+disebut di baris perintahnya, atau, tanpa systemd, berkas pid layanan
+menunjuknya), jawabannya "belum bisa memeriksa". Bila terbukti bukan
+(misalnya Port yang diisi milik MySQL kedua, atau port yang diterbitkan
+kontainer), panel membuka peringatan **Agent tersambung ke MySQL lain** (di
+Telegram: "agent tersambung ke MySQL lain"), yang tidak bisa dibungkam dengan
+Jangan ganggu. Panel tidak menolak perintah apa pun karena pemeriksaan ini.
+Isi peringatannya: "Agent di server ini tersambung ke MySQL yang bukan MySQL
+layanan server ini (folder datanya bukan folder data layanan), jadi kunci dan
+pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda dari
+yang dipakai aplikasi. Panel tidak punya tombol untuk memperbaiki ini.
+Langkah pertama dikerjakan di luar panel: pastikan MySQL mana yang sebenarnya
+dipakai aplikasi di server ini. Sesudah itu jadikan MySQL itu layanan MySQL
+server ini (atau hentikan yang lain lalu nyalakan layanan), dan baru kemudian
+pakai Hubungkan MySQL lagi. Yang didukung: satu server, satu layanan MySQL.
+Laporan terakhir yang menyatakan ini: <waktu>." Bila yang menjawab bukan
+MySQL, kalimat pertamanya berbunyi: "Yang menjawab di alamat MySQL yang
+dipakai agent di server ini bukan MySQL (misalnya proxy atau penerus port
+milik container), jadi kunci dan pemeriksaan panel di server ini bisa berlaku
+pada MySQL yang berbeda dari yang dipakai aplikasi." Peringatan tertutup
+begitu laporan berikutnya menyatakan prosesnya sesuai; laporan yang tidak
+bisa memeriksa, atau tidak ada, tidak menutupnya. Sebab jawaban terakhir
+tertulis di log agent (`sudo journalctl -u dbpanel-agent`), satu baris "MySQL
+process check changed" setiap kali jawabannya berubah.
 
-Bila agent tidak bisa memeriksa, tidak ada peringatan: halaman server hanya
-menulis "Agent belum bisa memeriksa proses MySQL mana yang ia sambungi di
-server ini (<sebab>). Ini saja bukan tanda kerusakan." Sebabnya salah satu:
-"sambungannya sudah tertutup saat diperiksa", "proses di ujung sambungan
-tidak ditemukan", "keterangan proses di server itu tidak bisa dibaca",
-"proses itu berakhir saat diperiksa", "folder data MySQL layanan tidak bisa
-ditentukan", "nomor proses layanan MySQL tidak bisa dibaca", "pemeriksaan
-tidak selesai tepat waktu", "pemeriksaan gagal", atau "sebab tidak
-diketahui". Agent versi lama tidak memeriksa, dan panel tidak menulis apa
-pun tentangnya.
+Bila agent tidak bisa memeriksa, tidak ada peringatan baru: halaman server
+hanya menulis "Agent belum bisa memeriksa proses MySQL mana yang ia sambungi
+di server ini (<sebab>). Ini saja bukan tanda kerusakan." Selama peringatan
+di atas masih terbuka, baris itu berbunyi: "Agent belum bisa memeriksa ulang
+proses MySQL mana yang ia sambungi di server ini (<sebab>). Peringatan Agent
+tersambung ke MySQL lain tetap ada: ia hanya tertutup bila pemeriksaan
+menjawab bahwa itu MySQL layanan server ini. Agent memeriksa lagi pada setiap
+laporan saat MySQL terbaca, jadi sebab di atas harus hilang dulu di server
+itu." Sebabnya salah satu: "sambungannya sudah tertutup saat diperiksa",
+"proses di ujung sambungan tidak ditemukan", "keterangan proses di server itu
+tidak bisa dibaca", "proses itu berakhir saat diperiksa", "folder data MySQL
+layanan tidak bisa ditentukan", "nomor proses layanan MySQL tidak bisa
+dibaca", "hanya berkas pid layanan yang menunjuk proses itu, sedangkan folder
+datanya lain", "opsi saat proses itu dijalankan tidak cukup untuk
+memastikannya", "pemeriksaan tidak selesai tepat waktu", "pemeriksaan gagal",
+atau "sebab tidak diketahui". Agent versi lama tidak memeriksa, dan panel
+tidak menulis apa pun tentangnya.
 
 ### Siapkan master
 

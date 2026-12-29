@@ -1956,8 +1956,16 @@ func PanelMasterGrants(account, version string) []string {
 // WrapProcessCheck puts wrap around the process check; run is the real one.
 func WrapProcessCheck(wrap func(run func() (string, string)) (string, string)) (restore func()) {
 	old := runProcessCheck
-	runProcessCheck = func(ctx context.Context, d *Driver, l Layout, c net.Conn) (string, string) {
-		return wrap(func() (string, string) { return old(ctx, d, l, c) })
+	runProcessCheck = func(ctx context.Context, d *Driver, l Layout, c net.Conn, seen *processSeen) (string, string) {
+		return wrap(func() (string, string) { return old(ctx, d, l, c, seen) })
 	}
 	return func() { runProcessCheck = old }
+}
+
+// SetRediscoverLayout makes the second reading of the layout, made for a
+// mismatch, answer l.
+func SetRediscoverLayout(l Layout) (restore func()) {
+	old := rediscoverLayout
+	rediscoverLayout = func(context.Context, *Driver) (Layout, error) { return l, nil }
+	return func() { rediscoverLayout = old }
 }
