@@ -32,10 +32,13 @@ func TestPromoteUnsyncedPinSaysUlangi(t *testing.T) {
 	d := r.run(p)
 	const want = "server ini sudah master dan bisa ditulis, tetapi penulisan pin baru atau penghapusan kunci atau pin lama " +
 		"belum tentu tersimpan ke disk. Periksa disk server ini. Bila listrik padam, kunci atau pin lama bisa muncul lagi " +
-		"dan server ini bisa menjadi baca-saja. Tekan tombol \"Ulangi dari tahap ini\" untuk menyelesaikan promote; bila kunci lama " +
-		"muncul lagi, jalankan sudo dbpanel agent unlock-master di server ini. Bila tombol itu sudah tidak ada, pin replica lama " +
-		"muncul lagi, dan sesudahnya tidak ada server lain yang dijadikan master, jalankan sudo dbpanel agent set-role master di " +
-		"server ini. Sebab: "
+		"dan server ini bisa menjadi baca-saja. Bila tombol \"Ulangi dari tahap ini\" ada, tekan untuk menyelesaikan promote. " +
+		"Bila kunci atau pin lama muncul lagi, ikuti petunjuk di halaman server ini di panel. Sebab: "
+	// It names no command (ruled): the server's page gives one only when the
+	// panel knows it is safe.
+	if strings.Contains(d.Error, "dbpanel agent") {
+		t.Errorf("P769 names a command: %q", d.Error)
+	}
 	if d.OK || !strings.HasPrefix(d.Error, want) || !strings.Contains(d.Error, "sync gagal (test)") {
 		t.Errorf("promote = ok %v, %q\nwant %s<sebab>", d.OK, d.Error, want)
 	}

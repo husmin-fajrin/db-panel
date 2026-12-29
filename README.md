@@ -1304,11 +1304,9 @@ pin lama belum tersimpan, pekerjaannya gagal dengan "server ini sudah master dan
 bisa ditulis, tetapi penulisan pin baru atau penghapusan kunci atau pin lama
 belum tentu tersimpan ke disk. Periksa disk server ini. Bila listrik padam,
 kunci atau pin lama bisa muncul lagi dan server ini bisa menjadi baca-saja.
-Tekan tombol "Ulangi dari tahap ini" untuk menyelesaikan promote; bila kunci
-lama muncul lagi, jalankan sudo dbpanel agent unlock-master di server ini. Bila
-tombol itu sudah tidak ada, pin replica lama muncul lagi, dan sesudahnya tidak
-ada server lain yang dijadikan master, jalankan sudo dbpanel agent set-role
-master di server ini. Sebab: <sebab>".
+Bila tombol "Ulangi dari tahap ini" ada, tekan untuk menyelesaikan promote. Bila
+kunci atau pin lama muncul lagi, ikuti petunjuk di halaman server ini di panel.
+Sebab: <sebab>".
 
 Di bawah kunci promote sebuah kandidat (bukan kunci `lock-master`),
 `unlock-master` bertanya dulu: "Server ini dikunci untuk promote kandidat

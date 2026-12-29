@@ -77,15 +77,14 @@ var (
 // textPromotedUnsynced is P769: the promote is finished, but writing the
 // master pin or removing the old lock or pins is not surely on disk; %w is
 // why, last so that a cut line loses only that. Ulangi is answered from the
-// promotion record; once that button is gone, root's set-role master is what
-// puts back a replica pin that returned. The only quotes are the button's
-// label, which the panel does not censor.
+// promotion record. It names no command (ruled): the server's page in the
+// panel gives one only when the panel knows it is safe, and this text stays
+// on superseded jobs. The only quotes are the button's label, which the panel
+// does not censor.
 const textPromotedUnsynced = "server ini sudah master dan bisa ditulis, tetapi penulisan pin baru atau penghapusan kunci atau pin lama " +
 	"belum tentu tersimpan ke disk. Periksa disk server ini. Bila listrik padam, kunci atau pin lama bisa muncul lagi " +
-	"dan server ini bisa menjadi baca-saja. Tekan tombol \"Ulangi dari tahap ini\" untuk menyelesaikan promote; bila kunci lama " +
-	"muncul lagi, jalankan sudo dbpanel agent unlock-master di server ini. Bila tombol itu sudah tidak ada, pin replica lama " +
-	"muncul lagi, dan sesudahnya tidak ada server lain yang dijadikan master, jalankan sudo dbpanel agent set-role master di " +
-	"server ini. Sebab: %w"
+	"dan server ini bisa menjadi baca-saja. Bila tombol \"Ulangi dari tahap ini\" ada, tekan untuk menyelesaikan promote. " +
+	"Bila kunci atau pin lama muncul lagi, ikuti petunjuk di halaman server ini di panel. Sebab: %w"
 
 // errRelayWaitTimeout is WAIT_FOR_EXECUTED_GTID_SET returning 1.
 var errRelayWaitTimeout = errors.New("WAIT_FOR_EXECUTED_GTID_SET habis waktu")
