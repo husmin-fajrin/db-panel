@@ -303,12 +303,12 @@ const maxDigestAlerts = 30
 // ends (spec 5.7): the span, the number of alerts opened during it and one
 // line each, the recovered ones included:
 //
-//	Jangan ganggu untuk DB-1 berakhir (09:00–11:00). Selama senyap terbuka 2 peringatan:
+//	Jangan ganggu untuk DB-1 berakhir (09:00–11:00). Antara waktu itu terbuka 2 peringatan:
 //	• master diduga tumbang · 09:10 · pulih 09:40
 //	• replika ketinggalan · 09:51
 //	http://panel.local/alerts
 //
-// With no alerts the second sentence reads "Selama senyap tidak ada
+// With no alerts the second sentence reads "Antara waktu itu tidak ada
 // peringatan baru." baseURL may be "" (no link). Times are on the panel's
 // clock, with the date where it is not the day the snooze ended.
 func FormatSnoozeDigest(serverName string, from, until time.Time, alerts []store.Alert, baseURL string) string {
@@ -317,9 +317,10 @@ func FormatSnoozeDigest(serverName string, from, until time.Time, alerts []store
 		span = fl.Format("02-01 15:04") + "–" + ul.Format("02-01 15:04")
 	}
 	head := fmt.Sprintf("Jangan ganggu untuk %s berakhir (%s).", serverName, span)
-	lines := []string{head + " Selama senyap tidak ada peringatan baru."}
+	// P942 and P943: the span may cover the time between two snoozes.
+	lines := []string{head + " Antara waktu itu tidak ada peringatan baru."}
 	if n := len(alerts); n > 0 {
-		lines = []string{fmt.Sprintf("%s Selama senyap terbuka %d peringatan:", head, n)}
+		lines = []string{fmt.Sprintf("%s Antara waktu itu terbuka %d peringatan:", head, n)}
 		for i, a := range alerts {
 			if i == maxDigestAlerts {
 				lines = append(lines, fmt.Sprintf("… dan %d peringatan lain (lihat daftar peringatan di panel).", n-i))

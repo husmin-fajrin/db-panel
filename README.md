@@ -2175,10 +2175,11 @@ kunci promote master dipertahankan, agent tidak masuk ke MySQL, hak akun
 MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
-waktunya, jumlah peringatan yang terbuka selama senyap, dan daftarnya
+waktunya, jumlah peringatan yang terbuka antara waktu itu, dan daftarnya
 (termasuk yang sudah pulih; paling banyak 30 baris). Awal senyap disimpan di
 `panel.db`, jadi ringkasan tetap dikirim bila panel dimulai ulang; ringkasan
-yang gagal terkirim dicoba lagi.
+yang gagal terkirim dicoba lagi. Selama Telegram belum diatur, ringkasan
+Jangan ganggu yang sudah berakhir dibuang, tidak dikirim belakangan.
 
 **Ringkasan mingguan.** Bawaannya setiap Senin 07:00 (waktu panel), satu
 pesan: untuk tiap replika persentase waktu Sinkron atau Ketinggalan selama

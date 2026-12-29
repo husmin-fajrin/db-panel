@@ -209,7 +209,7 @@ func TestSnoozeDigestAfterPanelRestart(t *testing.T) {
 	}
 	d := got[0]
 	for _, want := range []string{
-		"Jangan ganggu untuk DB-1 berakhir (09:00–11:00). Selama senyap terbuka 2 peringatan:",
+		"Jangan ganggu untuk DB-1 berakhir (09:00–11:00). Antara waktu itu terbuka 2 peringatan:",
 		"• master diduga tumbang · 09:10 · pulih 09:40",
 		"• replika ketinggalan · 09:41",
 		"http://panel.local/alerts",
@@ -255,7 +255,7 @@ func TestSnoozeDigestSentOnce(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("digests = %q, want one", got)
 	}
-	want := "Jangan ganggu untuk DB-1 berakhir (09:00–10:00). Selama senyap tidak ada peringatan baru.\nhttp://panel.local/alerts"
+	want := "Jangan ganggu untuk DB-1 berakhir (09:00–10:00). Antara waktu itu tidak ada peringatan baru.\nhttp://panel.local/alerts"
 	if got[0] != want {
 		t.Fatalf("digest = %q, want %q", got[0], want)
 	}
@@ -289,5 +289,29 @@ func TestSnoozeDigestAfterCancelAndExtend(t *testing.T) {
 	got := r.digests()
 	if len(got) != 1 || !strings.HasPrefix(got[0], "Jangan ganggu untuk DB-1 berakhir (09:00–10:00).") {
 		t.Fatalf("digests = %q, want one from 09:00 to 10:00", got)
+	}
+}
+
+// TestSnoozeDigestDroppedWithoutTelegram (A5a:487): a snooze that ends while
+// Telegram is not set up owes no digest later.
+func TestSnoozeDigestDroppedWithoutTelegram(t *testing.T) {
+	r := newRig(t)
+	srv := r.server("DB-1")
+	r.startSnooze(srv, time.Hour)
+	running := r.server("DB-2")
+	r.startSnooze(running, 24*time.Hour)
+	r.clk.Add(2 * time.Hour)
+	r.snooze(srv, false)
+	r.pass()
+	if s, err := r.st.GetServer(srv); err != nil || s.SnoozeFrom != nil {
+		t.Fatalf("snooze_from of the ended snooze = %v, %v; want nil", s.SnoozeFrom, err)
+	}
+	if s, err := r.st.GetServer(running); err != nil || s.SnoozeFrom == nil {
+		t.Fatalf("snooze_from of the running snooze = %v, %v; want kept", s.SnoozeFrom, err)
+	}
+	r.configure()
+	r.pass()
+	if got := r.digests(); len(got) != 0 {
+		t.Fatalf("an old digest went out: %q", got)
 	}
 }

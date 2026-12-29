@@ -179,7 +179,7 @@ func TestFormatSnoozeDigest(t *testing.T) {
 		{Kind: monitor.KindDiskWarn, OpenedAt: until.Add(-time.Hour)},
 	}
 	got := FormatSnoozeDigest("DB-1", from, until, alerts, "http://panel.local/")
-	want := "Jangan ganggu untuk DB-1 berakhir (10-11 22:00–11-11 08:00). Selama senyap terbuka 2 peringatan:\n" +
+	want := "Jangan ganggu untuk DB-1 berakhir (10-11 22:00–11-11 08:00). Antara waktu itu terbuka 2 peringatan:\n" +
 		"• master diduga tumbang · 10-11 23:00 · pulih 08:30\n" +
 		"• disk hampir penuh · 07:00\n" +
 		"http://panel.local/alerts"
@@ -187,7 +187,7 @@ func TestFormatSnoozeDigest(t *testing.T) {
 		t.Errorf("digest =\n%s\nwant\n%s", got, want)
 	}
 	if got := FormatSnoozeDigest("DB-1", from, until, nil, ""); got !=
-		"Jangan ganggu untuk DB-1 berakhir (10-11 22:00–11-11 08:00). Selama senyap tidak ada peringatan baru." {
+		"Jangan ganggu untuk DB-1 berakhir (10-11 22:00–11-11 08:00). Antara waktu itu tidak ada peringatan baru." {
 		t.Errorf("empty digest = %q", got)
 	}
 	many := make([]store.Alert, 45)

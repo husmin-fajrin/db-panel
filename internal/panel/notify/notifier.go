@@ -350,6 +350,7 @@ func (n *Notifier) Pass(ctx context.Context) {
 		return
 	}
 	if !cfg.configured() {
+		n.dropDigests()
 		return
 	}
 	if n.repeat > 0 {
@@ -547,6 +548,21 @@ func (n *Notifier) sendDigests(ctx context.Context, cfg Config) {
 			continue
 		}
 		n.log.Info("notify: snooze digest sent", "server_id", sp.ServerID, "alerts", len(alerts))
+		if err := n.st.ClearSnoozeFrom(sp); err != nil {
+			n.log.Warn("notify: clear snooze start", "server_id", sp.ServerID, "err", err)
+		}
+	}
+}
+
+// dropDigests clears the digests of snoozes that ended while Telegram is not
+// set up: setting it up later must not send an old one.
+func (n *Notifier) dropDigests() {
+	spans, err := n.st.EndedSnoozes(n.now())
+	if err != nil {
+		n.log.Warn("notify: ended snoozes", "err", err)
+		return
+	}
+	for _, sp := range spans {
 		if err := n.st.ClearSnoozeFrom(sp); err != nil {
 			n.log.Warn("notify: clear snooze start", "server_id", sp.ServerID, "err", err)
 		}
