@@ -35,7 +35,7 @@ func TestQuarantineGrantsReachTheOperator(t *testing.T) {
 		return a.ID, a.Message
 	}
 	first, msg := open()
-	if strings.Contains(msg, "BELUM terpasang") {
+	if strings.Contains(msg, "karantina terakhir GAGAL") {
 		t.Fatalf("a good send's alert says the quarantine failed: %q", msg)
 	}
 	for _, want := range []string{"Pesan dari agent db-master (bukan dari panel): " + note, "Segarkan"} {
@@ -115,7 +115,9 @@ func TestFailedQuarantineSendRaisesGrantsAlert(t *testing.T) {
 		sent(n)
 		a, err := e.st.GetOpenAlert(monitor.KindQuarantineGrants, g.m.id)
 		if err != nil || !strings.Contains(a.Message, "AKHIR-CARA.") || !strings.Contains(a.Message, "Segarkan") ||
-			!strings.Contains(a.Message, "Karantina BELUM terpasang") {
+			!strings.Contains(a.Message, "Kiriman karantina terakhir GAGAL") ||
+			!strings.Contains(a.Message, "tidak bisa memastikan master lama ini terkunci") ||
+			strings.Contains(a.Message, "BELUM terpasang") {
 			t.Fatalf("after send %d: alert %q, %v", n, a.Message, err)
 		}
 		if first == 0 {

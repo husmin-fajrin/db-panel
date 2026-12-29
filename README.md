@@ -5771,8 +5771,9 @@ galatnya disambung dengan cara membetulkan akunnya. Penolakan demi keamanan
 galat lain (MySQL terlalu sibuk, jaringan) tidak diberi cara apa pun. Peringatan
 **Hak akun MySQL master lama** juga dibuka oleh kiriman ulang yang gagal seperti
 ini, berisi cara itu secara utuh, satu per server. Peringatan dari kiriman
-yang gagal diawali "Karantina BELUM terpasang: master lama ini mungkin masih
-bisa ditulis." Teksnya:
+yang gagal diawali "Kiriman karantina terakhir GAGAL. Dari kiriman itu panel
+tidak bisa memastikan master lama ini terkunci, jadi anggap ia mungkin masih
+bisa ditulis sampai panel melaporkan karantinanya berhasil." Teksnya:
 
 - Hak kurang: "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai untuk memasang dan menjaga karantina: `<daftar hak>`. `<cara>`"
 - Login ditolak: "MySQL menolak login akun admin yang tersimpan di agent server ini (`<sebab>`). `<cara>`"

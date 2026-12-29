@@ -10,9 +10,11 @@ import (
 const textGrantsAlertTail = "Sesudah akunnya dibetulkan, klik " + refreshButton + " di kartu MySQL halaman server itu; " +
 	"peringatan ini tertutup bila panel tidak lagi melihat hak yang kurang."
 
-// textGrantsAlertNotInPlace is P923, before the agent's words when the send
-// failed.
-const textGrantsAlertNotInPlace = "Karantina BELUM terpasang: master lama ini mungkin masih bisa ditulis. "
+// textGrantsAlertSendFailed is P923, before the agent's words when the send
+// failed. The server may be quarantined and locked all the same (root did
+// it, or an earlier send), so it says only what the failure tells.
+const textGrantsAlertSendFailed = "Kiriman karantina terakhir GAGAL. Dari kiriman itu panel tidak bisa memastikan " +
+	"master lama ini terkunci, jadi anggap ia mungkin masih bisa ditulis sampai panel melaporkan karantinanya berhasil. "
 
 // maxGrantsAlert bounds the agent's words in the alert: its remedy is at
 // their end and is never to be cut.
@@ -24,7 +26,7 @@ const maxGrantsAlert = 2048
 func (r *Runner) tellGrantsFailed(serverID int64, err error) {
 	var pe *proto.Error
 	if errors.As(err, &pe) && pe.AccountNote != "" {
-		r.raiseGrants(serverID, textGrantsAlertNotInPlace, pe.AccountNote)
+		r.raiseGrants(serverID, textGrantsAlertSendFailed, pe.AccountNote)
 	}
 }
 

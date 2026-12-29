@@ -324,10 +324,21 @@ func TestQuarantineLockedMasterExitByConnect(t *testing.T) {
 		t.Fatalf("after connecting: %+v", res)
 	}
 	wantQuarantined(t, r.db, dir, guardCandidateKey)
-	var lifted int
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND
-		argument REGEXP '^SET .*read_only *= *(OFF|0)'`).Scan(&lifted); err != nil || lifted != 0 {
-		t.Errorf("statements lifting read-only: %d, %v", lifted, err)
+	logged := func(values string) int {
+		t.Helper()
+		var n int
+		if err := r.db.QueryRow(`SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND
+			CONVERT(argument USING utf8mb4) REGEXP '^SET .*read_only *= *(` + values + `)'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// The control: the same search finds the quarantine's own SET PERSIST.
+	if n := logged("ON|1"); n == 0 {
+		t.Error("the log search does not find the statements that lock")
+	}
+	if n := logged("OFF|0"); n != 0 {
+		t.Errorf("statements lifting read-only: %d", n)
 	}
 }
 
