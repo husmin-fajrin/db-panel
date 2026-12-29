@@ -1723,7 +1723,7 @@ func TestApproveAddExistingTypedNames(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `x-data="confirmApproval"`, "Ya, buang dan salin dari master", `action="/jobs/`+id+`/approve"`,
 		`data-confirm-action="job_approve:`+id+`" data-confirm-kind="job" data-confirm-id="2" data-confirm-danger="1"`,
-		"Ketik nama database rekap", "Ketik nama database &#34;x&lt;y&gt;&#34; (nama tidak lazim)")
+		"Ketik nama database rekap", "Ketik nama database x&lt;y&gt;</span>", "Nama tidak lazim: &#34;x&lt;y&gt;&#34; (nama tidak lazim)")
 	wantNoBody(t, rec, "x<y>")
 	if n := strings.Count(rec.Body.String(), `name="confirm_db[]"`); n != 2 {
 		t.Fatalf("%d confirm_db[] inputs, want 2:\n%s", n, rec.Body.String())
@@ -1994,4 +1994,23 @@ func TestOddDatabaseNamesShownEscaped(t *testing.T) {
 	if err != nil || strings.Count(string(body), `data-shown="{{dbName .Name}}"`) != 2 {
 		t.Errorf("replica_databases.html lacks data-shown on its checkboxes (%v)", err)
 	}
+}
+
+// TestJobPageOddNames (R-127): the job page's "Rincian" list marks an odd
+// name, and the typing dialog asks for the name itself, with the mark beside
+// it rather than in it.
+func TestJobPageOddNames(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	const id = "4444444444444444444444444444444b"
+	storeJob(t, e.st, id, orchestrator.KindAddDatabases, 2,
+		"{\"master_server_id\":1,\"change_databases\":[\"rekap\",\"a\u200bb\",\"two words\"],"+
+			"\"wait_reason\":\"add_existing\",\"add_existing\":[\"rekap\",\"two words\"]}",
+		store.JobWaiting, "Menunggu replika menyusul")
+	f.drops = map[string]bool{id: true}
+	rec := e.do("GET", "/jobs/"+id, nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "rekap, &#34;a\\u200bb&#34; (nama tidak lazim), &#34;two words&#34; (nama tidak lazim)",
+		">Ketik nama database two words</span>", "Nama tidak lazim: &#34;two words&#34; (nama tidak lazim)",
+		">Ketik nama database rekap</span>")
 }

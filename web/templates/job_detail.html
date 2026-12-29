@@ -62,7 +62,8 @@
               {{with .Waiting}}<p class="py-2 whitespace-pre-line">{{.Message}}</p>{{end}}
               {{range .TypeDatabases}}
               <label class="fieldset">
-                <span class="fieldset-legend break-all">Ketik nama database {{dbName .}}</span>
+                <span class="fieldset-legend break-all">Ketik nama database {{.}}</span>
+                {{/* Tanda nama tidak lazim di luar nama yang harus diketik. */}}{{if ne (dbName .) .}}<span class="help break-all">Nama tidak lazim: {{dbName .}}</span>{{end}}
                 <input type="text" name="confirm_db[]" form="form-setujui" class="input w-full" autocomplete="off" required>
               </label>
               {{end}}
@@ -174,7 +175,7 @@
       <h2 class="mb-2">Rincian</h2>
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
         {{with .Master}}<dt class="text-muted">Master</dt><dd class="min-w-0 break-words"><a class="link" href="/masters/{{.ID}}">{{.Name}}</a></dd>{{end}}
-        {{with .Changed}}<dt class="text-muted">{{if eq $.Job.Kind "add_databases"}}Database ditambahkan{{else}}Database dilepas{{end}}</dt><dd class="min-w-0 break-words">{{range $i, $d := .}}{{if $i}}, {{end}}{{$d}}{{end}}{{if $.DropData}} (datanya dihapus di replika){{end}}</dd>{{end}}
+        {{with .Changed}}<dt class="text-muted">{{if eq $.Job.Kind "add_databases"}}Database ditambahkan{{else}}Database dilepas{{end}}</dt><dd class="min-w-0 break-words">{{range $i, $d := .}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{if $.DropData}} (datanya dihapus di replika){{end}}</dd>{{end}}
         {{if eq .Job.Kind "create_replica"}}<dt class="text-muted">Database</dt><dd class="min-w-0 break-words">{{if .Databases}}{{range $i, $d := .Databases}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{else}}semua{{end}}</dd>{{end}}
         <dt class="text-muted">Dibuat</dt><dd class="mono text-xs leading-5">{{fmtTime .Job.CreatedAt}}</dd>
         <dt class="text-muted">Selesai</dt><dd class="mono text-xs leading-5">{{fmtTime .Job.FinishedAt}}</dd>
@@ -187,10 +188,11 @@
 <dialog id="modal-ulangi" class="modal" x-data="openDialog" data-open="{{.OpenRetry}}">
   <form method="post" action="/jobs/{{.Job.ID}}/retry" class="modal-box flex flex-col gap-2">
     <h2>Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}?</h2>
-    <p>Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.</p>
+    {{/* P953: Retry dan salinan sudah selesai. */}}
+    <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi hanya memeriksa salinan itu, tidak membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
     {{with .Retry}}
     {{if or .Wipe.OnMaster .Wipe.ReplicaOnly}}
-    <p>Database berikut DIBUANG dari {{.Server.Name}} lalu disalin ulang dari master:</p>
+    <p>{{if .CopyDone}}Database berikut sudah dibuang dari {{.Server.Name}} sebelum salinan itu:{{else}}Database berikut DIBUANG dari {{.Server.Name}} lalu disalin ulang dari master:{{end}}</p>
     {{template "wipe-groups" .Wipe}}
     {{end}}
     {{template "leftover-warnings" .}}
@@ -199,7 +201,7 @@
     {{if .BackupTick}}{{template "backup-ack"}}{{end}}
     <!-- The confirming button comes first, so Enter uses it. -->
     <div class="modal-action flex-row-reverse justify-start">
-      <button type="submit" class="btn btn-error"{{if and $.Gate $.Gate.Off}} disabled{{end}} data-confirm-action="job_retry:{{.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}: data di server itu dibuang lagi.">Ya, ulangi</button>
+      <button type="submit" class="btn btn-error"{{if and $.Gate $.Gate.Off}} disabled{{end}} data-confirm-action="job_retry:{{.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}: {{if and .Retry .Retry.CopyDone}}salinan data yang sudah selesai diperiksa lagi.{{else}}data di server itu dibuang lagi.{{end}}">Ya, ulangi</button>
       <button type="submit" class="btn" formmethod="dialog" formnovalidate>Batal</button>
     </div>
   </form>

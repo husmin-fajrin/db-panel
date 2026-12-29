@@ -29,7 +29,8 @@
      dialog Setujui-nya (.Form: id form tempat centang itu dikirim). */}}
 {{if .AcceptLabel}}
 <div role="alert" class="alert alert-error flex-col items-start gap-2">
-  <span>Aplikasi yang masih tersambung ke {{.Server.Name}} akan kehilangan semua yang ditulisnya ke sini.</span>
+  {{/* P952: sesudah salinan selesai, Ulangi tidak menyalin lagi. */}}
+  <span>{{if .CopyDone}}Salinan data sudah selesai dan tidak diulang. Aplikasi yang masih tersambung ke {{.Server.Name}} dan menulis ke sini: tulisannya tidak sampai ke master baru.{{else}}Aplikasi yang masih tersambung ke {{.Server.Name}} akan kehilangan semua yang ditulisnya ke sini.{{end}}</span>
   <label class="label text-base-content">
     <input type="checkbox" class="checkbox checkbox-sm" name="accept_connections" value="1"{{with .Form}} form="{{.}}"{{end}} required>
     <span>{{.AcceptLabel}}</span>

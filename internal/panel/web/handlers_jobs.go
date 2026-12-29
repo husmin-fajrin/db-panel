@@ -237,6 +237,9 @@ type retryView struct {
 	// Form is the id of the form the acknowledgement belongs to when it
 	// is not inside it ("" for the retry dialog).
 	Form string
+	// CopyDone: the copy is done (jobParams.AdminReplaced), so a Retry only
+	// checks it and nothing is dropped or copied again.
+	CopyDone bool
 }
 
 // jobParams are the fields of a job's params the job page reads.
@@ -901,7 +904,7 @@ func (a *app) retryWipeGroups(params jobParams) (wipeGroups, error) {
 
 // retryView fills the retry dialog of a job on srv with params.
 func (a *app) retryView(r *http.Request, srv store.Server, params jobParams) (*retryView, error) {
-	v := &retryView{Server: srv}
+	v := &retryView{Server: srv, CopyDone: params.AdminReplaced}
 	if len(params.WipeList) > 0 {
 		g, err := a.retryWipeGroups(params)
 		if err != nil {
