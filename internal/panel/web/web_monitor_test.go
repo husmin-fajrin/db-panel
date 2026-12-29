@@ -628,13 +628,13 @@ func TestServerPageShowsDroppedReports(t *testing.T) {
 	rec := e.do("GET", "/servers/1", nil, e.cookie())
 	wantCode(t, rec, http.StatusOK)
 	tech := between(rec.Body.String(), "Detail teknis", "</details>")
-	if !strings.Contains(tech, "12 laporan dibuang dalam 1 jam terakhir") {
+	if !strings.Contains(tech, "12 laporan atau kejadian dibuang dalam 1 jam terakhir (agent mengirimnya terlalu sering atau terlalu besar)") {
 		t.Fatalf("Detail teknis lacks the dropped reports:\n%s", tech)
 	}
 	wantNoBody(t, rec, "Peran dipin")
 
 	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: monNow, Snap: masterSnap()})
-	wantNoBody(t, e.do("GET", "/servers/1", nil, e.cookie()), "laporan dibuang")
+	wantNoBody(t, e.do("GET", "/servers/1", nil, e.cookie()), "kejadian dibuang")
 }
 
 // TestStatusLabelMengejar: a replica judged Sinkron while transactions are

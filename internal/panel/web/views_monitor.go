@@ -181,14 +181,14 @@ func newMasterFacts(v monitor.View, ok bool, registered int) masterFacts {
 	return f
 }
 
-// reportsDroppedText is the Detail teknis line about health reports the
-// hub dropped over its rate limit in the last hour (spec 5.12); "" for
-// none.
+// reportsDroppedText is the Detail teknis line (P941) about the reports and
+// events the hub dropped in the last hour, over its rate limit or its size
+// bound (spec 5.12); "" for none.
 func reportsDroppedText(n int) string {
 	if n <= 0 {
 		return ""
 	}
-	return strconv.Itoa(n) + " laporan dibuang dalam 1 jam terakhir (agent mengirim laporan terlalu sering)"
+	return strconv.Itoa(n) + " laporan atau kejadian dibuang dalam 1 jam terakhir (agent mengirimnya terlalu sering atau terlalu besar)"
 }
 
 // Timeline lengths: the default and the extended one (?hari=90; status

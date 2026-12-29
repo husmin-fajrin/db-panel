@@ -1928,10 +1928,11 @@ sumber yang dipin"). Galat yang sama dari penjaga kunci promosi atau dari
 pencatatan replika ditulis ke log paling sering sekali per menit.
 
 **Batas dari agent.** Panel menerima paling banyak 10 laporan beruntun
-dari satu server, lalu satu tiap 2 detik; laporan yang lebih sering dari
-itu dibuang tanpa memutus sambungan, dicatat di log panel, dan jumlahnya
-tampil di **Detail teknis** halaman server ("12 laporan dibuang dalam 1 jam
-terakhir"). Laporan tertunda yang dikirim agent setelah tersambung lagi
+dari satu server, lalu satu tiap 2 detik; laporan atau kejadian yang lebih
+sering dari batasnya, dan laporan di atas 64 KiB, dibuang tanpa memutus
+sambungan, dicatat di log panel, dan jumlahnya tampil di **Detail teknis**
+halaman server ("12 laporan atau kejadian dibuang dalam 1 jam terakhir
+(agent mengirimnya terlalu sering atau terlalu besar)"). Laporan tertunda yang dikirim agent setelah tersambung lagi
 (paling banyak 200) mendapat jatah tersendiri, sekali per 10 menit per
 server, jadi agent yang sehat praktis tidak pernah mencapai batas ini;
 laporan yang dibuang biasanya berarti agent rusak atau diubah. Satu
@@ -10427,8 +10428,9 @@ berurutan:
   pemalsuan DNS oleh pihak yang tidak menguasai panel. Panel yang disusupi bisa
   mengalahkannya: panel memegang kunci CA MySQL dan bisa mengganti berkas CA di
   agent.
-- **Laporan agent dibatasi.** Agent yang mengirim laporan terlalu sering
-  hanya kehilangan laporannya (sambungan tidak diputus), dan jumlahnya
+- **Laporan agent dibatasi.** Agent yang mengirim laporan atau kejadian
+  terlalu sering atau terlalu besar hanya kehilangan kirimannya itu
+  (sambungan tidak diputus), dan jumlahnya
   tampil di **Detail teknis**; satu pesan paling besar 1 MiB. Kejadian
   kunci start dan kunci promote juga dibatasi (10 beruntun, lalu satu tiap
   5 detik per server); kejadian pertama tiap jenis dalam 10 menit tetap
