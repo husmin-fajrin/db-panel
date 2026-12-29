@@ -67,6 +67,30 @@ var unsnoozableKinds = map[string]bool{
 	monitor.KindMasterReturned:       true,
 }
 
+// snoozableKinds are all the other alerts: a snooze silences them. Every
+// kind is in exactly one of the two sets (TestEveryAlertKindClassified).
+var snoozableKinds = map[string]bool{
+	monitor.KindReplicaStopped:      true,
+	monitor.KindReplicaDisconnected: true,
+	monitor.KindReplicaLagging:      true,
+	monitor.KindMasterLocked:        true,
+	monitor.KindMySQLUnreachable:    true,
+	monitor.KindAgentOffline:        true,
+	monitor.KindDiskWarn:            true,
+	monitor.KindConnectionsHigh:     true,
+	monitor.KindBinlogDeadline:      true,
+	monitor.KindJobFailed:           true,
+	monitor.KindTLSExpiring:         true,
+	monitor.KindWebTLSExpiring:      true,
+	monitor.KindPromoteCutover:      true,
+	monitor.KindReplicaNeedsRepoint: true,
+	monitor.KindReplicaNeedsRebuild: true,
+	monitor.KindBackupStale:         true,
+	monitor.KindReportTooLarge:      true,
+	monitor.KindVersionUntested:     true,
+	monitor.KindQuarantineGrants:    true,
+}
+
 // UnsnoozableKinds lists the kinds a snooze never silences, in AllKinds
 // order; the snooze dialog names them.
 func UnsnoozableKinds() []string {
