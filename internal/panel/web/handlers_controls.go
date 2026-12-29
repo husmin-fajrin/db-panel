@@ -194,6 +194,8 @@ func (a *app) prepareResync(w http.ResponseWriter, r *http.Request) {
 type wipeGroups struct {
 	OnMaster    []string
 	ReplicaOnly []string
+	// CopyDone: see retryView.CopyDone; the groups then name no copy to come.
+	CopyDone bool
 }
 
 // groupWipe groups the replica's databases by whether the master has one of

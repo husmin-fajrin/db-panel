@@ -911,6 +911,7 @@ func (a *app) retryView(r *http.Request, srv store.Server, params jobParams) (*r
 			return nil, err
 		}
 		v.Wipe = g
+		v.Wipe.CopyDone = v.CopyDone
 	}
 	if params.RebuildOldMaster {
 		v.AcceptLabel = acceptLabel(a.connectionsOf(r.Context(), srv))

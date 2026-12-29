@@ -1566,8 +1566,8 @@ Pemberitahuan **Batas waktu kunci promote** menyebut sebab dari agent:
 sebab yang terakhir dilaporkan agent di bawah ini (kandidat promote:
 <host:port>); aplikasi belum bisa menulis. Pesan dari agent (laporan terakhir,
 diterima panel <tanggal jam>; keadaannya bisa sudah berubah): <sebab>." Agent
-mengirim sebab yang berubah paling lama sejam kemudian, jadi sebab itu bisa
-sudah lewat. Bila sebabnya tidak
+tidak selalu segera, atau sama sekali, mengirim sebab yang berubah, jadi sebab
+itu bisa sudah lewat. Bila sebabnya tidak
 sampai ke panel: "... tetap dikunci karena kandidat <host:port> atau replika
 lain belum bisa dipastikan; aplikasi belum bisa menulis." Penjaga juga
 menahan kunci karena replika lain di daftarnya, jadi periksa server yang

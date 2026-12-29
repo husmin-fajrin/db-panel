@@ -3,9 +3,10 @@
      (wipeGroups): "ada di master" disalin ulang; "hanya di replika"
      hilang permanen, masing-masing dengan centang wipe_only[] yang wajib.
      Dipakai dialog Resync ulang dan dialog Ulangi pekerjaan. */}}
+{{/* P954: sesudah salinan selesai (.CopyDone) tidak ada salinan lagi. */}}
 {{if .OnMaster}}
 <fieldset class="flex flex-col gap-1">
-  <legend class="font-semibold">ada di master, disalin ulang</legend>
+  <legend class="font-semibold">{{if .CopyDone}}ada di master{{else}}ada di master, disalin ulang{{end}}</legend>
   <ul class="list-disc ml-6">
     {{range .OnMaster}}<li>{{dbName .}}<input type="hidden" name="wipe_list[]" value="{{.}}"></li>{{end}}
   </ul>
@@ -14,7 +15,7 @@
 {{if .ReplicaOnly}}
 <fieldset class="flex flex-col gap-1 border border-error rounded p-2">
   <legend class="font-semibold text-error">hanya di replika, isinya hilang permanen</legend>
-  <p>Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. Centang setiap database untuk mengakui bahwa isinya hilang permanen.</p>
+  <p>{{if .CopyDone}}Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen.{{else}}Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. Centang setiap database untuk mengakui bahwa isinya hilang permanen.{{end}}</p>
   {{range .ReplicaOnly}}
   <label class="label justify-start gap-2"><input type="hidden" name="wipe_list[]" value="{{.}}"><input type="checkbox" name="wipe_only[]" value="{{.}}" class="checkbox checkbox-sm" required> <span>{{dbName .}}</span></label>
   {{end}}

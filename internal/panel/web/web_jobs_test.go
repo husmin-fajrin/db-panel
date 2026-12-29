@@ -1379,8 +1379,12 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			e, f, _ := controlEnv(t)
 			id := strings.Repeat(fmt.Sprintf("%x", i+10), 32)
 			storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1,
-				`{"master_server_id":2,"rebuild_old_master":true,"wipe_list":["simrs"]`+c.state+`}`, store.JobFailed,
+				`{"master_server_id":2,"rebuild_old_master":true,"wipe_list":["simrs","lama_saja"]`+c.state+`}`, store.JobFailed,
 				"Periksa server tujuan")
+			if err := e.st.SetInventory(store.Inventory{ServerID: 2, Connected: true, Version: "8.0.39",
+				Databases: []proto.DatabaseInfo{{Name: "simrs"}}}); err != nil {
+				t.Fatal(err)
+			}
 			f.drops = map[string]bool{id: true}
 			f.connections = map[int64]proto.ConnectionsResult{1: {Typed: true, TakenAt: time.Now(),
 				Rows: []proto.ConnectionRow{{Host: "10.0.0.9", User: "app", Count: 2, Kind: "sql"}}}}
@@ -1388,14 +1392,16 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			rec := e.follow("/jobs/"+id+"?buka=ulangi", c2)
 			wantCode(t, rec, http.StatusOK)
 			old := []string{"akan kehilangan semua yang ditulisnya", "Pekerjaan ini membuang data", "data di server itu dibuang lagi",
-				"DIBUANG dari"}
+				"DIBUANG dari", "ada di master, disalin ulang", "tidak bisa disalin ulang"}
 			now := []string{"Salinan data sudah selesai dan tidak diulang.", "tulisannya tidak sampai ke master baru.",
 				"Ulangi hanya memeriksa salinan itu, tidak membuang atau menyalin data lagi.",
-				"salinan data yang sudah selesai diperiksa lagi", "sudah dibuang dari"}
+				"salinan data yang sudah selesai diperiksa lagi", "sudah dibuang dari", ">ada di master</legend>",
+				"Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen."}
 			if !c.done {
 				old, now = now, old
 			}
-			wantBody(t, rec, append(now, `name="accept_connections"`, `name="wipe_list[]"`)...)
+			wantBody(t, rec, append(now, `name="accept_connections"`, `name="wipe_list[]" value="simrs"`,
+				`name="wipe_only[]" value="lama_saja" class="checkbox checkbox-sm" required`)...)
 			wantNoBody(t, rec, old...)
 		})
 	}
