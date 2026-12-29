@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	agentmysql "github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -1316,7 +1318,7 @@ func TestMasterLockExpiredFromEvent(t *testing.T) {
 	}
 	a := r.openAlert(mID, KindMasterLockExpired)
 	if a.TopologyID != topo.ID || !strings.Contains(a.Message, "tetap dikunci") || !strings.Contains(a.Message, "10.0.0.2:3306") ||
-		!strings.Contains(a.Message, "Pesan dari agent: kandidat tidak terjangkau: Access denied for user '…'@'…'.") {
+		!strings.Contains(a.Message, "): kandidat tidak terjangkau: Access denied for user '…'@'…'.") {
 		t.Fatalf("kept alert = %+v", a)
 	}
 	if changed.Load() != 1 {
@@ -2297,7 +2299,7 @@ func TestStartAndKeptMessagesBoundAgentText(t *testing.T) {
 	// SP-11: the candidate of a lock-expired notice and the new source of
 	// a quarantine notice are the agent's words too.
 	long := "x\ny" + strings.Repeat("c", 5000)
-	if msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: long}); strings.Contains(msg, "\n") || len(msg) > 1200 {
+	if msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: long}, time.Now()); strings.Contains(msg, "\n") || len(msg) > 1200 {
 		t.Fatalf("lock expired message not bounded: %d bytes", len(msg))
 	}
 	if msg := quarantinedMessage(long); strings.Contains(msg, "\n") || len(msg) > 1200 {
@@ -4099,7 +4101,7 @@ func TestLockKeptAlertNamesUnlockLock(t *testing.T) {
 		`Jangan Resync kandidat selama master masih terkunci.`
 	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena kandidat 10.0.0.2:3306 atau replika " +
 		"lain belum bisa dipastikan; aplikasi belum bisa menulis. Periksa job promote di halaman Pekerjaan. " + t16
-	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306"})
+	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306"}, time.Now())
 	if msg != want || strings.Contains(msg, "Buka kunci master") {
 		t.Fatalf("kept notice = %q\nwant %q", msg, want)
 	}
@@ -4530,15 +4532,17 @@ func TestPromotePartialMessageStoreError(t *testing.T) {
 // without one it blames neither server alone.
 func TestLockKeptNoticeStatesAgentCause(t *testing.T) {
 	const why = "replika 10.0.0.9:3306 (terbaca saat kunci dipasang) bisa ditulis\n'rahasia'"
-	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306", Reason: why})
-	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena sebab yang disebut agent di " +
-		"bawah ini (kandidat promote: 10.0.0.2:3306); aplikasi belum bisa menulis. Pesan dari agent: replika " +
+	at := time.Date(2026, 3, 9, 14, 5, 0, 0, time.Local)
+	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306", Reason: why}, at)
+	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena sebab yang terakhir dilaporkan " +
+		"agent di bawah ini (kandidat promote: 10.0.0.2:3306); aplikasi belum bisa menulis. Pesan dari agent (laporan terakhir, " +
+		"diterima panel " + at.Format("02-01 15:04") + "; keadaannya bisa sudah berubah): replika " +
 		"10.0.0.9:3306 (terbaca saat kunci dipasang) bisa ditulis '…'. Periksa job promote di halaman Pekerjaan. " +
 		textLockKeptUnlock
 	if msg != want {
 		t.Fatalf("kept notice = %q\nwant %q", msg, want)
 	}
-	long := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Reason: strings.Repeat("a", 5000)})
+	long := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Reason: strings.Repeat("a", 5000)}, time.Now())
 	if strings.Count(long, "a") > maxLockReason+200 {
 		t.Fatalf("reason not bounded: %d bytes", len(long))
 	}
@@ -4570,5 +4574,43 @@ func TestLockKeptGenericKeepsSpecific(t *testing.T) {
 				t.Fatalf("notice replaced:\n%q\nby\n%q", before.Message, a.Message)
 			}
 		})
+	}
+}
+
+// TestLockKeptNoticeKeepsButtonNames (E12 I-3): every reason the agent's
+// guard builds reaches the notice with the buttons it names, and none of its
+// quoted words censored away.
+func TestLockKeptNoticeKeepsButtonNames(t *testing.T) {
+	quoted := regexp.MustCompile(`"[^"]*"`)
+	buttons := 0
+	for _, why := range agentmysql.KeptLockReasons() {
+		msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306", Reason: why}, time.Now())
+		for _, q := range quoted.FindAllString(why, -1) {
+			buttons++
+			if !strings.Contains(msg, q) {
+				t.Errorf("notice lost %s: %q", q, msg)
+			}
+		}
+		if strings.Contains(msg, `'…'`) || strings.Contains(msg, `"…"`) {
+			t.Errorf("censored: %q", msg)
+		}
+	}
+	if buttons == 0 {
+		t.Fatal("no reason names a button: the test is vacuous")
+	}
+}
+
+// TestLockKeptNoticeDatesAgentCause (E12 I-4): the guard sends a changed
+// cause only after an hour unless the unreadable hosts change, so the notice
+// says when its cause was reported and that it may have changed.
+func TestLockKeptNoticeDatesAgentCause(t *testing.T) {
+	at := time.Date(2026, 3, 9, 14, 5, 0, 0, time.Local)
+	msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept, Candidate: "10.0.0.2:3306",
+		Reason: "kandidat tidak terjangkau"}, at)
+	want := "tetap dikunci karena sebab yang terakhir dilaporkan agent di bawah ini (kandidat promote: 10.0.0.2:3306); " +
+		"aplikasi belum bisa menulis. Pesan dari agent (laporan terakhir, diterima panel 09-03 14:05; keadaannya bisa sudah " +
+		"berubah): kandidat tidak terjangkau."
+	if !strings.Contains(msg, want) {
+		t.Errorf("notice = %q", msg)
 	}
 }

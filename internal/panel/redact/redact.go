@@ -174,6 +174,7 @@ var panelPhrases = []string{
 	"Memberi hak SHOW DATABASES di server yang dikarantina",
 	"Paksa dump",                   // clone.go cloneError
 	"Sudah saya alihkan",           // orchestrator errRebuildCutoverPending, errCutoverStillPending, deletable (panel log)
+	"Kunci kembali",                // the agent's kept promote lock reasons (mysql.KeptLockReasons)
 	"Lepas dan hentikan replikasi", // textP393Panel of jobs recorded before the detach lost its two options
 }
 

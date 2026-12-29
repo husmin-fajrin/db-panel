@@ -419,7 +419,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	// lock expired: the generic kept notice opens (SP-9).
 	keptAnyway := func() {
 		if ev.Type == proto.EventLockExpired {
-			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept})
+			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept}, m.now())
 			msg = m.claimedNoticeOf(serverID, msg)
 			// An open kept notice names at least as much: it stays.
 			if _, open := m.openKeptNotice(serverID); !open {
@@ -467,7 +467,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			agentText(le.Reason, maxLockReason) == "" && strings.Contains(old, lockKeptAgentLabel) {
 			return true // a report without a reason does not replace one with it
 		}
-		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
+		kind, msg = KindMasterLockExpired, lockExpiredMessage(le, m.now())
 		msg = m.claimedNoticeOf(serverID, msg)
 	}
 	m.notice(serverID, kind, msg)
@@ -478,8 +478,9 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 // longest forms name five hosts and the commands for them.
 const maxLockReason = 1500
 
-// lockKeptAgentLabel precedes the guard's own reason in a kept notice.
-const lockKeptAgentLabel = " Pesan dari agent: "
+// lockKeptAgentLabel starts what a kept notice says of the guard's own
+// reason.
+const lockKeptAgentLabel = " Pesan dari agent (laporan terakhir, diterima panel "
 
 // openKeptNotice is the message of serverID's open master_lock_expired
 // when it says the lock is kept.
@@ -495,7 +496,10 @@ func (m *Monitor) openKeptNotice(serverID int64) (string, bool) {
 // guard's reason as the agent's words, censored (it may carry MySQL's own
 // error text) and bounded: the guard keeps the lock for other replicas as
 // well as for the candidate, so without a reason neither is blamed alone.
-func lockExpiredMessage(le proto.LockExpiredEvent) string {
+// The reason is dated at, when the panel received it: the guard sends a
+// changed one at once only for other unreadable hosts or another claim, so
+// it may no longer be the cause.
+func lockExpiredMessage(le proto.LockExpiredEvent, at time.Time) string {
 	host := agentText(le.Candidate, maxAgentHost)
 	cand := "kandidat"
 	if host != "" {
@@ -509,11 +513,11 @@ func lockExpiredMessage(le proto.LockExpiredEvent) string {
 	cause, words := cand+" atau replika lain belum bisa dipastikan", ""
 	if why := strings.TrimRight(agentText(redact.Quotes(le.Reason), maxLockReason), "."); why != "" {
 		// P938.
-		cause = "sebab yang disebut agent di bawah ini"
+		cause = "sebab yang terakhir dilaporkan agent di bawah ini"
 		if host != "" {
 			cause += " (kandidat promote: " + host + ")"
 		}
-		words = lockKeptAgentLabel + why + "."
+		words = lockKeptAgentLabel + at.Local().Format("02-01 15:04") + "; keadaannya bisa sudah berubah): " + why + "."
 	}
 	return lockKeptPrefix + cause + "; aplikasi belum bisa menulis." + words + " Periksa job promote di " +
 		"halaman Pekerjaan. " + textLockKeptUnlock
