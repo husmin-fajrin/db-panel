@@ -89,6 +89,10 @@ type HealthSnapshot struct {
 	// log. A failed start cannot be seen then. "" otherwise, and from an
 	// older agent.
 	StartLogUnread string `json:"start_log_unread,omitempty"`
+	// StartLogChecked: this agent run has judged the log, so an empty
+	// StartLogUnread means there is nothing to report; false before that
+	// (and from an older agent), where it means nothing.
+	StartLogChecked bool `json:"start_log_checked,omitempty"`
 
 	// ClockUnixMS is the agent's wall clock when the snapshot was taken,
 	// in Unix milliseconds; 0 from an agent before this field.

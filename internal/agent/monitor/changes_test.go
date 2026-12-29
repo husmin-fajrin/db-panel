@@ -98,6 +98,7 @@ func TestChanged(t *testing.T) {
 		{name: "error log reason changes", prev: func(s *proto.HealthSnapshot) { s.StartLogUnread = "x" },
 			cur: func(s *proto.HealthSnapshot) { s.StartLogUnread = "y" }, want: true},
 		{name: "error log readable again", prev: func(s *proto.HealthSnapshot) { s.StartLogUnread = "x" }, want: true},
+		{name: "error log judged", cur: func(s *proto.HealthSnapshot) { s.StartLogChecked = true }, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

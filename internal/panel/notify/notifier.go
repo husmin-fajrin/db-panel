@@ -89,6 +89,8 @@ var snoozableKinds = map[string]bool{
 	monitor.KindBackupStale:         true,
 	monitor.KindReportTooLarge:      true,
 	monitor.KindVersionUntested:     true,
+	// The old master is down or read-only: no loss, no second writer.
+	monitor.KindStartLogUnwatched: true,
 }
 
 // UnsnoozableKinds lists the kinds a snooze never silences, in AllKinds

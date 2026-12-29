@@ -197,7 +197,7 @@ type serverDetailPage struct {
 	// replica port list is full; "" otherwise (also: not known).
 	ReplicaPortsFull string
 	// StartLogUnread is the agent's report that the MySQL error log cannot
-	// be read (P932), as its words; "" otherwise (also: not known).
+	// be watched (P932, P936), as its words; "" otherwise (also: not known).
 	StartLogUnread string
 	// LiftLines are the agent's PutBackPending (P425, P425a) and
 	// LiftEscalated (P427), as its words (agentLine); empty when none.
@@ -1333,19 +1333,17 @@ const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak 
 	"promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang. " +
 	"Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
 
-// replicaPortsFullLine is P876 for a master's report that says its replica
-// port list is full (R-118), "" otherwise.
+// startLogUnreadLine is the agent's report of an error log it cannot
+// watch (P932, P936), labelled as its words; "" without one.
 func startLogUnreadLine(server string, snap *proto.HealthSnapshot) string {
 	if snap == nil || snap.StartLogUnread == "" {
 		return ""
 	}
-	return orchestrator.AgentQuoteN(server, snap.StartLogUnread, maxStartLogWords)
+	return orchestrator.AgentQuoteN(server, snap.StartLogUnread, monitor.MaxStartLogWords)
 }
 
-// maxStartLogWords holds the agent's whole sentence: its path and reason
-// are bounded by the agent (500 and 300 bytes) around the fixed words.
-const maxStartLogWords = 1100
-
+// replicaPortsFullLine is P876 for a master's report that says its replica
+// port list is full (R-118), "" otherwise.
 func replicaPortsFullLine(snap *proto.HealthSnapshot) string {
 	if snap == nil || snap.RolePin != store.RoleMaster || snap.ReplicaPortsFullSince <= 0 {
 		return ""

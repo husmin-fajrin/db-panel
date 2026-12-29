@@ -176,7 +176,7 @@ func (d *Driver) guardStartLock(ctx context.Context, h Host, now time.Time) {
 			d.watchBootFailure(ctx, h, now)
 		} else {
 			d.bootSince = time.Time{}
-			d.startLogUnread.Store(nil)
+			d.setStartLogNone()
 		}
 		return
 	}
@@ -352,22 +352,15 @@ func (d *Driver) warnStartLock(now time.Time, msg string, err error) {
 
 // watchBootFailure reads the end of MySQL's error log (as the owner of
 // its directory, readBootLogTail) while a quarantined server's MySQL does
-// not answer, and reports a line newer than the lock file, or than
-// bootSince when the guard had to write the file again (and newer than
-// the last one reported) saying mysqld could not open it
-// (EventQuarantineStartFailed). Without a log_error option the log is not
-// watched; a log that cannot be found or read is reported as such
-// (setStartLogUnread). The caller holds promoteMu.
+// not answer, and reports the last line saying mysqld could not open the
+// lock file (EventQuarantineStartFailed), when it is not the one last
+// reported and stands after a line newer than the lock file, or than
+// bootSince when the guard had to write the file again
+// (scanBootstrapFailure). A log that no log_error option names, or that
+// cannot be found or read, is reported as such (boot_log_report.go),
+// whether the lock file is there or not. The caller holds promoteMu.
 func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 	l := h.Layout()
-	path, err := StartLockPath(l)
-	if err != nil {
-		return
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return
-	}
 	if d.bootLogAt.IsZero() || now.Sub(d.bootLogAt) >= startLockRetry || now.Before(d.bootLogAt) {
 		runs, err := readEffectiveOptions(ctx, h)
 		if err != nil {
@@ -378,6 +371,10 @@ func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 		// starts.
 		d.bootLog, d.bootLogAt = runs[len(runs)-1].LogError, now
 		d.bootLogNoDir = ""
+		// mysqld adds .err to a name without a suffix, "stderr" included.
+		if d.bootLog != "" && filepath.Ext(d.bootLog) == "" {
+			d.bootLog += ".err"
+		}
 		if d.bootLog != "" && !filepath.IsAbs(d.bootLog) {
 			if l.DataDir == "" {
 				d.bootLogNoDir, d.bootLog = d.bootLog, ""
@@ -390,7 +387,7 @@ func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 		if d.bootLogNoDir != "" {
 			d.setStartLogUnread(d.bootLogNoDir, "datadir MySQL tidak diketahui")
 		} else {
-			d.startLogUnread.Store(nil)
+			d.setStartLogNotNamed()
 		}
 		return
 	}
@@ -403,13 +400,21 @@ func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 		}
 		return
 	}
-	d.startLogUnread.Store(nil)
+	d.setStartLogNone()
+	path, err := StartLockPath(l)
+	if err != nil {
+		return
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return
+	}
 	since := fi.ModTime()
 	if !d.bootSince.IsZero() && d.bootSince.Before(since) {
 		since = d.bootSince
 	}
 	at, ok := scanBootstrapFailure(tail, path, since)
-	if !ok || !at.After(d.bootFailAt) {
+	if !ok || at.Equal(d.bootFailAt) {
 		return
 	}
 	d.bootFailAt = at
@@ -496,9 +501,12 @@ func readTail(path string, n int64) ([]byte, error) {
 // bootstrapFailed is what mysqld logs when it cannot open its init_file.
 const bootstrapFailed = "Failed to open the bootstrap file "
 
-// scanBootstrapFailure returns the time of the newest line of tail (the
-// end of an error log) that says mysqld failed to open the bootstrap file
-// file and starts with an RFC 3339 time after since.
+// scanBootstrapFailure returns the time of the last line, in the order of
+// tail (the end of an error log), that says mysqld failed to open the
+// bootstrap file file, counting from the first such line with an RFC 3339
+// time after since. Lines follow each other in the order mysqld wrote
+// them, so every one after that first line is newer whatever its time
+// says: the clock may have been set back.
 func scanBootstrapFailure(tail []byte, file string, since time.Time) (time.Time, bool) {
 	var last time.Time
 	found := false
@@ -510,12 +518,10 @@ func scanBootstrapFailure(tail []byte, file string, since time.Time) (time.Time,
 		}
 		ts, _, _ := strings.Cut(ln, " ")
 		at, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil || !at.After(since) {
+		if err != nil || (!found && !at.After(since)) {
 			continue
 		}
-		if !found || at.After(last) {
-			last, found = at.UTC(), true
-		}
+		last, found = at.UTC(), true
 	}
 	return last, found
 }

@@ -14,13 +14,19 @@ import (
 // The report of an error log that cannot be read (R-122): without the log a
 // start of MySQL that failed on the start lock cannot be seen, so the
 // health report says so instead of saying nothing. The report is a state:
-// it stands while the log cannot be read, the panel is told at once when it
-// changes, and it goes once the log is read or MySQL answers. It never
+// it stands while the log cannot be watched, the panel is told at once when
+// it changes, and it goes once the log is read or MySQL answers. It never
 // changes a lock, a quarantine or a start.
 
 // textStartLogUnread is P932: the log's path and why it cannot be read.
 const textStartLogUnread = "Log error MySQL tidak terbaca: %s (%s). Agent belum berhasil masuk ke MySQL di server ini, " +
 	"dan dari log itu tidak bisa dipastikan apakah MySQL gagal menyala. Periksa MySQL dan berkas log itu di server ini."
+
+// textStartLogNotNamed is P936: no option the agent reads names a log file.
+const textStartLogNotNamed = "Agent tidak bisa memantau kegagalan menyala MySQL di server ini: pengaturan MySQL yang dibaca agent " +
+	"tidak menyebut nama berkas log error (log_error), misalnya karena MySQL menulis log ke stderr atau journal. " +
+	"Agent belum berhasil masuk ke MySQL di server ini, dan tidak bisa memastikan apakah MySQL gagal menyala. " +
+	"Periksa MySQL di server ini."
 
 const (
 	maxLogReportPath   = 500
@@ -34,12 +40,23 @@ func (d *Driver) setStartLogUnread(path, reason string) {
 	d.startLogUnread.Store(&s)
 }
 
-// startLogUnreadNow is the report for the health snapshot, "" when none.
-func (d *Driver) startLogUnreadNow() string {
+// setStartLogNotNamed records that no log file is named.
+func (d *Driver) setStartLogNotNamed() {
+	s := textStartLogNotNamed
+	d.startLogUnread.Store(&s)
+}
+
+// setStartLogNone records that there is nothing to report: the log was
+// read, or MySQL answers.
+func (d *Driver) setStartLogNone() { d.startLogUnread.Store(new(string)) }
+
+// startLogUnreadNow is the report for the health snapshot ("" when none)
+// and whether this agent run has judged the log at all.
+func (d *Driver) startLogUnreadNow() (string, bool) {
 	if s := d.startLogUnread.Load(); s != nil {
-		return *s
+		return *s, true
 	}
-	return ""
+	return "", false
 }
 
 // reportText is s as valid UTF-8 without control and format characters,
@@ -101,8 +118,9 @@ func (d *Driver) bootFailurePath() string {
 // reportedBootFailure reports whether the failure logged at at is the one
 // remembered. A file that cannot be read or is corrupt counts as nothing
 // remembered: that errs toward reporting a failure twice, never toward
-// silence. For the same reason only the very same time matches, not an
-// earlier one (a clock set back must not hide a new failure).
+// silence. Only the very same time matches. at is the time of the last
+// matching line in the log (scanBootstrapFailure), so a failure written
+// after the remembered one is found even when the clock was set back.
 func (d *Driver) reportedBootFailure(at time.Time) bool {
 	var r bootFailureRecord
 	ok, err := readJSON(d.bootFailurePath(), &r)

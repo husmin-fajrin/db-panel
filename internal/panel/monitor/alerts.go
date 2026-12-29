@@ -81,6 +81,11 @@ const (
 	// answers MySQL's stored address (StatusRefused), so nothing says
 	// whether MySQL is up.
 	KindMySQLRefused = "mysql_refused"
+
+	// KindStartLogUnwatched: the agent of a quarantined old master cannot
+	// watch MySQL's error log, so a failed start is not seen (R-122);
+	// follows the agent's report (rules).
+	KindStartLogUnwatched = "start_log_unwatched"
 )
 
 // AllKinds returns every alert kind, in the order of spec 5.3.
@@ -92,7 +97,7 @@ func AllKinds() []string {
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
 		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested,
-		KindQuarantineGrants}
+		KindQuarantineGrants, KindStartLogUnwatched}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -579,6 +584,31 @@ var alertRules = []alertRule{
 		close:       func(_ View, ctx ruleCtx) bool { return ctx.versionKnown && ctx.versionAlert == nil },
 		judgedWhile: func(View, ruleCtx) bool { return true },
 	},
+	{
+		// A quarantined old master whose agent cannot watch MySQL's error
+		// log. Closed only by a report that says there is nothing to
+		// report (the agent looked), by MySQL answering, or by leaving
+		// quarantine: the first report of a restarted agent has not looked
+		// yet. Judged whatever the role, as master_start_unguarded is.
+		kind: KindStartLogUnwatched,
+		open: func(v View, _ ruleCtx) (bool, string) {
+			if v.Role != store.RoleQuarantined || v.Snap == nil || v.Snap.StartLogUnread == "" {
+				return false, ""
+			}
+			return true, fmt.Sprintf(textStartLogAlert, AgentText(v.Snap.StartLogUnread, MaxStartLogWords))
+		},
+		close: func(v View, _ ruleCtx) bool {
+			return v.Role != store.RoleQuarantined || (v.Snap != nil && v.Snap.StartLogUnread == "" &&
+				(v.Snap.StartLogChecked || v.Snap.MySQLOK))
+		},
+		closeReason: func(v View, _ ruleCtx) string {
+			if v.Role != store.RoleQuarantined {
+				return notQuarantinedReason
+			}
+			return ""
+		},
+		judgedWhile: func(View, ruleCtx) bool { return true },
+	},
 }
 
 // backupReportCurrent: the master's last report may be judged as now (its
@@ -612,6 +642,14 @@ const notQuarantinedReason = "server tidak lagi menjadi master lama (dikarantina
 func startLocked(snap *proto.HealthSnapshot) bool {
 	return snap.StartLock != nil && snap.StartLock.Locked
 }
+
+// textStartLogAlert is P934: the message of start_log_unwatched, the
+// agent's sentence (P932 or P936) labelled as its words.
+const textStartLogAlert = "Pesan dari agent: %s"
+
+// MaxStartLogWords holds the agent's whole sentence: its path and reason
+// are bounded by the agent (500 and 300 bytes) around the fixed words.
+const MaxStartLogWords = 1100
 
 // Texts of plan 5a (spec 5.2), word for word.
 const (

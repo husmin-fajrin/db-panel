@@ -53,7 +53,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		prev.MySQLOK && cur.MySQLOK && cur.UptimeSec < prev.UptimeSec,
 		startLockChanged(prev.StartLock, cur.StartLock),
 		startResultChanged(prev.StartResult, cur.StartResult),
-		prev.StartLogUnread != cur.StartLogUnread,
+		prev.StartLogUnread != cur.StartLogUnread, prev.StartLogChecked != cur.StartLogChecked,
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
 		backupChanged(prev.Backup, cur.Backup),
 		prev.HeldSince != cur.HeldSince,

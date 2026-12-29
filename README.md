@@ -4715,20 +4715,30 @@ Yang perlu diketahui:
   berjalan, agent menulisnya lagi dalam beberapa detik. Bila berkas
   dihapus (atau tidak bisa dibaca mysqld) saat agent mati, MySQL menolak
   menyala ("Failed to open the bootstrap file") sampai agent hidup dan
-  menulisnya lagi; selama MySQL mati, penjaga membaca log error MySQL (juga
+  menulisnya lagi; selama MySQL mati, penjaga membaca berkas log error MySQL (juga
   baris yang lebih tua dari berkas yang baru ditulisnya lagi; log dibaca
   hanya bila berkas biasa, bukan symlink atau FIFO) dan panel membuka
   peringatan Kritis "MySQL master lama gagal menyala karena berkas kunci
   tidak terbaca" dengan langkah perbaikannya. Arah gagal ini
-  aman bagi data. Bila log error itu tidak bisa dibaca (berkasnya tidak ada,
-  symlink yang tidak dibaca agent, bukan berkas biasa, atau gagal dibaca), MySQL
-  yang gagal menyala tidak bisa dikenali. Selama agent belum berhasil masuk ke
-  MySQL, halaman server menampilkan pesan dari agent "Log error MySQL tidak
-  terbaca: <berkas> (<sebab>). Agent belum berhasil masuk ke MySQL di server
-  ini, dan dari log itu tidak bisa dipastikan apakah MySQL gagal menyala.
-  Periksa MySQL dan berkas log itu di server ini." Pesan itu tidak mengubah
-  kunci atau karantina apa pun, dan hilang sendiri begitu log terbaca atau
-  MySQL menjawab. Bila barisnya dihapus saat agent berjalan, agent
+  aman bagi data. Penjaga hanya bisa membaca log bila MySQL menulisnya ke
+  berkas. Bila log error itu tidak bisa dibaca (berkasnya tidak ada, symlink
+  yang tidak dibaca agent, bukan berkas biasa, atau gagal dibaca), atau
+  pengaturan MySQL tidak menyebut nama berkasnya, MySQL yang gagal menyala
+  tidak bisa dikenali. Selama agent belum berhasil masuk ke MySQL, panel
+  membuka peringatan **Log error MySQL master lama tidak terpantau** (di
+  Telegram: "log error MySQL master lama tidak terpantau") dan halaman
+  server menampilkan pesan yang sama. Isinya, diawali "Pesan dari agent:",
+  salah satu dari: "Log error MySQL tidak terbaca: <berkas> (<sebab>). Agent
+  belum berhasil masuk ke MySQL di server ini, dan dari log itu tidak bisa
+  dipastikan apakah MySQL gagal menyala. Periksa MySQL dan berkas log itu di
+  server ini." atau "Agent tidak bisa memantau kegagalan menyala MySQL di
+  server ini: pengaturan MySQL yang dibaca agent tidak menyebut nama berkas
+  log error (log_error), misalnya karena MySQL menulis log ke stderr atau
+  journal. Agent belum berhasil masuk ke MySQL di server ini, dan tidak bisa
+  memastikan apakah MySQL gagal menyala. Periksa MySQL di server ini."
+  Laporan itu tidak mengubah kunci atau karantina apa pun. Peringatan
+  tertutup begitu log terbaca atau MySQL menjawab, dan snooze mendiamkannya
+  seperti peringatan biasa. Bila barisnya dihapus saat agent berjalan, agent
   menulisnya lagi; bila dihapus saat agent mati, MySQL menyala tanpa kunci
   start: ia tetap baca-saja hanya bila `read_only` dan `super_read_only`
   ON sempat tersimpan (`SET PERSIST`) sebelumnya, dan agent melaporkan

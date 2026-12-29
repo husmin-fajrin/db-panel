@@ -99,6 +99,9 @@ var kindNames = map[string]string{
 
 	// P921.
 	monitor.KindQuarantineGrants: "hak akun MySQL master lama",
+
+	// P935.
+	monitor.KindStartLogUnwatched: "log error MySQL master lama tidak terpantau",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;

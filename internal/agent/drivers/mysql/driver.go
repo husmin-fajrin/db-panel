@@ -233,8 +233,9 @@ type Driver struct {
 	// bootLogNoDir: log_error is this relative name and the datadir is not
 	// known, so the log cannot be found.
 	bootLogNoDir string
-	// startLogUnread is the report of an unreadable error log
-	// (boot_log_report.go), read by the health report without promoteMu.
+	// startLogUnread is the report of an error log that cannot be watched
+	// (boot_log_report.go), read by the health report without promoteMu:
+	// nil before it was judged, "" when there is nothing to report.
 	startLogUnread atomic.Pointer[string]
 
 	salvageMu sync.Mutex // a salvage rename, a delete or the sweep; never held across mysqlbinlog
