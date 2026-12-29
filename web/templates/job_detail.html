@@ -188,11 +188,14 @@
 <dialog id="modal-ulangi" class="modal" x-data="openDialog" data-open="{{.OpenRetry}}">
   <form method="post" action="/jobs/{{.Job.ID}}/retry" class="modal-box flex flex-col gap-2">
     <h2>Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}?</h2>
-    {{/* P953: Retry dan salinan sudah selesai. */}}
-    <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi memeriksa salinan itu lalu melanjutkan pekerjaan, tanpa membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
+    {{/* P953: Retry dan salinan tidak akan diulang (.CopyDone). */}}
+    <p>{{if and .Retry .Retry.CopyDone}}Salinan data ke {{.Server.Name}} sudah selesai; Ulangi melanjutkan pekerjaan dari tahap yang berhenti, tanpa membuang atau menyalin data lagi.{{else}}Pekerjaan ini membuang data di {{.Server.Name}}. Sebelum ada yang dibuang, panel memeriksa server itu lagi.{{end}}</p>
     {{with .Retry}}
     {{if or .Wipe.OnMaster .Wipe.ReplicaOnly}}
-    <p>{{if .CopyDone}}Database berikut sudah dibuang dari {{.Server.Name}} sebelum salinan itu:{{else}}Database berikut DIBUANG dari {{.Server.Name}} lalu disalin ulang dari master:{{end}}</p>
+    {{/* P961: yang disalin ulang disebut judul kelompoknya; kelompok kedua tidak disalin. */}}
+    <p>{{if .CopyDone}}Database berikut sudah dibuang dari {{.Server.Name}} sebelum salinan itu:{{else}}Database berikut DIBUANG dari {{.Server.Name}}:{{end}}</p>
+    {{/* P960: percobaan sebelumnya sudah sampai tahap Salin data. */}}
+    {{if .MaybeDropped}}<p class="text-error">Percobaan sebelumnya mungkin sudah membuang sebagian atau semua database berikut dari {{.Server.Name}}, jadi jangan mengandalkan isinya masih bisa diambil dari server ini.</p>{{end}}
     {{template "wipe-groups" .Wipe}}
     {{end}}
     {{template "leftover-warnings" .}}
@@ -201,7 +204,7 @@
     {{if .BackupTick}}{{template "backup-ack"}}{{end}}
     <!-- The confirming button comes first, so Enter uses it. -->
     <div class="modal-action flex-row-reverse justify-start">
-      <button type="submit" class="btn btn-error"{{if and $.Gate $.Gate.Off}} disabled{{end}} data-confirm-action="job_retry:{{.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}: {{if and .Retry .Retry.CopyDone}}salinan data yang sudah selesai diperiksa lagi.{{else}}data di server itu dibuang lagi.{{end}}">Ya, ulangi</button>
+      <button type="submit" class="btn btn-error"{{if and $.Gate $.Gate.Off}} disabled{{end}} data-confirm-action="job_retry:{{.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="Ulangi {{kindLabel .Job.Kind}} di {{.Server.Name}}: {{if and .Retry .Retry.CopyDone}}dilanjutkan tanpa membuang atau menyalin data lagi.{{else}}data di server itu dibuang lagi.{{end}}">Ya, ulangi</button>
       <button type="submit" class="btn" formmethod="dialog" formnovalidate>Batal</button>
     </div>
   </form>

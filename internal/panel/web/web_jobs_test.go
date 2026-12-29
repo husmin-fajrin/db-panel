@@ -1366,16 +1366,38 @@ func TestApproveAfterCopyAsksNoConnectionTick(t *testing.T) {
 	}
 }
 
-// TestRetryAfterCopySaysNothingIsCopiedAgain (E12): the Ulangi dialog of a
-// failed rebuild whose copy is done keeps the connection tick, and does not
-// say that Retry drops or copies data.
+// TestRetryAfterCopySaysNothingIsCopiedAgain (E12, E12b): the Ulangi dialog
+// of a failed rebuild says Retry drops or copies data unless the copy step
+// will not run again (orchestrator.RetrySkipsCopy), keeps every
+// acknowledgement in every state, and after an attempt that reached the copy
+// step says the listed databases may already be gone.
 func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
+	steps := []string{"Periksa master", "Periksa server tujuan", "Buat akun replikasi", "Pasang MySQL", "Siapkan replika",
+		"Salin data", "Pasang sertifikat", "Sambungkan replikasi", "Verifikasi"}
+	const maybeGone = "Percobaan sebelumnya mungkin sudah membuang sebagian atau semua database berikut dari db-master, " +
+		"jadi jangan mengandalkan isinya masih bisa diambil dari server ini."
+	drops := []string{"akan kehilangan semua yang ditulisnya", "Pekerjaan ini membuang data di db-master. Sebelum ada yang dibuang, panel memeriksa server itu lagi.",
+		"Ulangi Buat replika di db-master: data di server itu dibuang lagi.",
+		"Database berikut DIBUANG dari db-master:", ">ada di master, disalin ulang</legend>",
+		">hanya di replika, isinya hilang permanen</legend>",
+		"Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. Centang setiap database untuk mengakui bahwa isinya hilang permanen."}
+	kept := []string{"Salinan data sudah selesai dan tidak diulang.", "tulisannya tidak sampai ke master baru.",
+		"Salinan data ke db-master sudah selesai; Ulangi melanjutkan pekerjaan dari tahap yang berhenti, tanpa membuang atau menyalin data lagi.",
+		"Ulangi Buat replika di db-master: dilanjutkan tanpa membuang atau menyalin data lagi.",
+		"Database berikut sudah dibuang dari db-master sebelum salinan itu:", ">ada di master</legend>",
+		">tidak ada di master, isinya yang lama hilang permanen</legend>",
+		"Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen."}
 	for i, c := range []struct {
-		name, state string
-		done        bool
+		name, state     string
+		step            int
+		done, maybeGone bool
 	}{
-		{"after copy", `,"copy_began":true,"admin_replaced":true`, true},
-		{"before copy", ``, false},
+		{"failed before the copy step", ``, 1, false, false},
+		{"failed past the drop, copy not finished", `,"copy_sent":true,"wipe_dropped":true`, 5, false, true},
+		{"copy done, accounts replaced", `,"copy_began":true,"snapshot_gtid":"u:1-5","admin_replaced":true`, 5, true, false},
+		{"copy done, selected databases, connect failed", `,"databases":["simrs"],"copy_began":true,"snapshot_gtid":"u:1-5"`, 7, true, false},
+		{"accounts replaced, reconnected, later step failed", `,"method":"clone","copy_began":true,"snapshot_gtid":"u:1-5"`, 6, true, false},
+		{"stopped in the copy step after the GTID was stored", `,"copy_began":true,"snapshot_gtid":"u:1-5"`, 5, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, f, _ := promotedEnv(t)
@@ -1386,8 +1408,13 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			id := strings.Repeat(fmt.Sprintf("%x", i+10), 32)
 			storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1,
 				`{"master_server_id":2,"rebuild_old_master":true,"rebuild_promotion_id":`+strconv.FormatInt(prom.ID, 10)+
-					`,"wipe_list":["simrs","lama_saja"]`+c.state+`}`, store.JobFailed,
-				"Periksa server tujuan", "Salin data")
+					`,"wipe_list":["simrs","lama_saja"]`+c.state+`}`, store.JobFailed, steps...)
+			if err := e.st.ReopenJob(id, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.st.UpdateJob(id, store.JobFailed, c.step, "gagal", time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			if err := e.st.SetInventory(store.Inventory{ServerID: 2, Connected: true, Version: "8.0.39",
 				Databases: []proto.DatabaseInfo{{Name: "simrs"}}}); err != nil {
 				t.Fatal(err)
@@ -1395,28 +1422,23 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			f.drops = map[string]bool{id: true}
 			f.connections = map[int64]proto.ConnectionsResult{1: {Typed: true, TakenAt: time.Now(),
 				Rows: []proto.ConnectionRow{{Host: "10.0.0.9", User: "app", Count: 2, Kind: "sql"}}}}
-			c2 := e.cookie()
-			rec := e.follow("/jobs/"+id+"?buka=ulangi", c2)
+			rec := e.follow("/jobs/"+id+"?buka=ulangi", e.cookie())
 			wantCode(t, rec, http.StatusOK)
-			old := []string{"akan kehilangan semua yang ditulisnya", "Pekerjaan ini membuang data", "data di server itu dibuang lagi",
-				"DIBUANG dari", "ada di master, disalin ulang",
-				"hanya di replika, isinya hilang permanen", "Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. " +
-					"Centang setiap database untuk mengakui bahwa isinya hilang permanen."}
-			now := []string{"Salinan data sudah selesai dan tidak diulang.", "tulisannya tidak sampai ke master baru.",
-				"Ulangi memeriksa salinan itu lalu melanjutkan pekerjaan, tanpa membuang atau menyalin data lagi.",
-				"salinan data yang sudah selesai diperiksa lagi", "sudah dibuang dari", ">ada di master</legend>", ">tidak ada di master, isinya yang lama hilang permanen</legend>",
-				"Master tidak punya database ini. Centang setiap database untuk mengakui bahwa isinya yang lama hilang permanen."}
-			if !c.done {
-				old, now = now, old
-				wantBody(t, rec, "Data tertinggal belum diperiksa")
-			} else {
-				wantBody(t, rec, "Bangun ulang sebelumnya sudah mulai menyalin data ke server ini")
-			}
-			wantBody(t, rec, append(now, `name="accept_connections"`, `name="wipe_list[]" value="simrs"`,
-				`name="wipe_only[]" value="lama_saja" class="checkbox checkbox-sm" required`)...)
-			wantNoBody(t, rec, old...)
+			say, not := drops, kept
 			if c.done {
+				say, not = kept, drops
+				wantBody(t, rec, "Bangun ulang sebelumnya sudah mulai menyalin data ke server ini")
 				wantNoBody(t, rec, "hanya di replika")
+			}
+			wantBody(t, rec, append(say, `name="accept_connections"`, `name="wipe_list[]" value="simrs"`,
+				`name="wipe_only[]" value="lama_saja" class="checkbox checkbox-sm" required`)...)
+			wantNoBody(t, rec, not...)
+			// Never in the heading above both groups: the second is not copied.
+			wantNoBody(t, rec, "lalu disalin ulang dari master")
+			if c.maybeGone {
+				wantBody(t, rec, maybeGone)
+			} else {
+				wantNoBody(t, rec, "Percobaan sebelumnya mungkin sudah membuang")
 			}
 			t.Log(dialogText(rec.Body.String(), "modal-ulangi"))
 		})

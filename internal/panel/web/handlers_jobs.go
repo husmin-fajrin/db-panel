@@ -237,9 +237,12 @@ type retryView struct {
 	// Form is the id of the form the acknowledgement belongs to when it
 	// is not inside it ("" for the retry dialog).
 	Form string
-	// CopyDone: the copy is done (jobParams.AdminReplaced), so a Retry only
-	// checks it and nothing is dropped or copied again.
+	// CopyDone: a Retry drops and copies nothing
+	// (orchestrator.RetrySkipsCopy).
 	CopyDone bool
+	// MaybeDropped: an earlier attempt may already have dropped the listed
+	// databases (orchestrator.CopyMayHaveDropped).
+	MaybeDropped bool
 }
 
 // jobParams are the fields of a job's params the job page reads.
@@ -536,7 +539,7 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	}
 	if p.CanRetry && p.DropsData && opensDialog(r, "ulangi") {
 		p.OpenRetry = true
-		v, err := a.retryView(r, srv, params)
+		v, err := a.retryView(r, srv, job, steps, params)
 		if err != nil {
 			a.internalError(w, "retry dialog", err)
 			return
@@ -902,9 +905,11 @@ func (a *app) retryWipeGroups(params jobParams) (wipeGroups, error) {
 	return groupWipe(list, masterInv.Databases), nil
 }
 
-// retryView fills the retry dialog of a job on srv with params.
-func (a *app) retryView(r *http.Request, srv store.Server, params jobParams) (*retryView, error) {
-	v := &retryView{Server: srv, CopyDone: params.AdminReplaced}
+// retryView fills the retry dialog of job, on srv with steps and params.
+func (a *app) retryView(r *http.Request, srv store.Server, job store.Job, steps []store.JobStep,
+	params jobParams) (*retryView, error) {
+	v := &retryView{Server: srv, CopyDone: orchestrator.RetrySkipsCopy(job, steps),
+		MaybeDropped: orchestrator.CopyMayHaveDropped(job, steps)}
 	if len(params.WipeList) > 0 {
 		g, err := a.retryWipeGroups(params)
 		if err != nil {
