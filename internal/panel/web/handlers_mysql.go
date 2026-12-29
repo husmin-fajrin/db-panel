@@ -1490,7 +1490,7 @@ func (a *app) replicaDetail(w http.ResponseWriter, r *http.Request) {
 	p.NoticeWarn = a.Orchestrator.TakeControlWarning(srv.ID)
 	// After Resync ulang read the replica's databases (prepareResync), the
 	// page opens its dialog on them. A GET itself changes nothing.
-	p.OpenResync = r.URL.Query().Get("buka") == "resync"
+	p.OpenResync = opensDialog(r, "resync")
 	a.renderReplica(w, r, http.StatusOK, p)
 }
 

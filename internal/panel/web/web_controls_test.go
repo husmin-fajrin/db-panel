@@ -213,7 +213,7 @@ func TestResyncPassesWipeListAndForceDump(t *testing.T) {
 	// A GET never reads the inventory again, whatever its query; the
 	// dialog opens only when asked.
 	for _, q := range []string{"", "?segarkan=1", "?buka=resync", "?segarkan=1&buka=resync"} {
-		wantCode(t, e.do("GET", "/replicas/2"+q, nil, c), http.StatusOK)
+		wantCode(t, e.follow("/replicas/2"+q, c), http.StatusOK)
 	}
 	wantCalls(t, f)
 	rec := e.do("GET", "/replicas/2", nil, c)
@@ -226,7 +226,7 @@ func TestResyncPassesWipeListAndForceDump(t *testing.T) {
 	rec = e.do("POST", "/replicas/2/resync/prepare", noForm, c)
 	wantCode(t, rec, http.StatusSeeOther)
 	wantLocation(t, rec, "/replicas/2?buka=resync")
-	rec = e.do("GET", "/replicas/2?buka=resync", nil, c)
+	rec = e.follow("/replicas/2?buka=resync", c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `id="modal-resync" class="modal" x-data="openDialog" data-open="true"`,
 		`data-confirm-action="resync"`, `data-confirm-name="db-replika"`,
@@ -316,7 +316,7 @@ func TestPrepareResyncRefreshesMasterToo(t *testing.T) {
 func TestResyncModalGroups(t *testing.T) {
 	// Names are data: markup, quotes, case and spaces stay text.
 	e, _, c := resyncGroupEnv(t, "a", "laporan", `x"><script>alert(1)</script>`, "A", "my db")
-	rec := e.do("GET", "/replicas/2?buka=resync", nil, c)
+	rec := e.follow("/replicas/2?buka=resync", c)
 	wantCode(t, rec, http.StatusOK)
 	body := rec.Body.String()
 	const onMaster, replicaOnly = "ada di master, disalin ulang", "hanya di replika, isinya hilang permanen"
@@ -701,7 +701,7 @@ func TestControlPagesHaveNoInlineScript(t *testing.T) {
 	mon.setView(monitor.View{ServerID: 2, Role: store.RoleReplica, Status: monitor.Status{LockLost: true}})
 	inline := regexp.MustCompile(`(?i)<script(?:\s[^>]*)?>[^<]|\son[a-z]+=|javascript:|\sstyle=`)
 	for _, p := range []string{"/servers/1", "/servers/2", "/masters/1", "/replicas/2", "/replicas/2?buka=resync"} {
-		rec := e.do("GET", p, nil, c)
+		rec := e.follow(p, c)
 		wantCode(t, rec, http.StatusOK)
 		if m := inline.FindString(rec.Body.String()); m != "" {
 			t.Errorf("GET %s has inline script/handler/style %q", p, m)

@@ -521,7 +521,7 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 			return
 		}
 	}
-	if p.CanRetry && p.DropsData && r.URL.Query().Get("buka") == "ulangi" {
+	if p.CanRetry && p.DropsData && opensDialog(r, "ulangi") {
 		p.OpenRetry = true
 		v, err := a.retryView(r, srv, params)
 		if err != nil {

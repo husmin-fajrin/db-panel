@@ -424,7 +424,13 @@ func (u *uiClient) login(password string) {
 // get returns the body of a 200 page.
 func (u *uiClient) get(path string) string {
 	u.t.Helper()
-	resp, err := u.c.Get(u.base + path)
+	req, err := http.NewRequest("GET", u.base+path, nil)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	// As a link inside the panel: ?buka= opens its dialog only then.
+	req.Header.Set("Referer", u.base+"/")
+	resp, err := u.c.Do(req)
 	if err != nil {
 		u.t.Fatal(err)
 	}

@@ -566,7 +566,7 @@ func TestConfirmModalOnEveryPage(t *testing.T) {
 			`data-confirm-name="db-replika"`}},
 		{"/replicas/2/databases", []string{`data-confirm-action="remove_databases"`, `data-confirm-kind="replica"`}},
 	} {
-		rec := e.do("GET", p.path, nil, c)
+		rec := e.follow(p.path, c)
 		wantCode(t, rec, http.StatusOK)
 		wantBody(t, rec, append(p.attrs, `x-data="confirmModal"`, `name="password"`)...)
 	}

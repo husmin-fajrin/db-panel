@@ -703,7 +703,7 @@ func TestRetryDialogShowsLeftoverWarnings(t *testing.T) {
 
 			// The Ulangi dialog of the failed rebuild.
 			f.drops = map[string]bool{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1": true, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2": true}
-			rec := e.do("GET", "/jobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1?buka=ulangi", nil, c)
+			rec := e.follow("/jobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1?buka=ulangi", c)
 			wantCode(t, rec, http.StatusOK)
 			dialog := between(rec.Body.String(), `id="modal-ulangi"`, "</dialog>")
 			for _, l := range lines {

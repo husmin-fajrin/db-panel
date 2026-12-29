@@ -226,7 +226,7 @@ func TestRetryDialogRegroupsAndAsksWipeOnly(t *testing.T) {
 	wantLocation(t, rec, "/jobs/"+resyncJob+"?buka=ulangi")
 	wantCalls(t, f, "refresh 2", "refresh 1")
 
-	rec = e.do("GET", "/jobs/"+resyncJob+"?buka=ulangi", nil, c)
+	rec = e.follow("/jobs/"+resyncJob+"?buka=ulangi", c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `data-open="true"`, "ada di master, disalin ulang", "hanya di replika, isinya hilang permanen",
 		`<input type="checkbox" name="wipe_only[]" value="arsip &lt;lama&gt;" class="checkbox checkbox-sm" required>`,
@@ -307,14 +307,14 @@ func TestRetryRebuildRechecksConnections(t *testing.T) {
 	}
 	wantNoBody(t, rec, `name="accept_connections"`)
 
-	rec = e.do("GET", "/jobs/"+id+"?buka=ulangi", nil, c)
+	rec = e.follow("/jobs/"+id+"?buka=ulangi", c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `name="accept_connections" value="1" required`, "Saya paham 2 koneksi masih ada dan tulisannya hilang",
 		retryButton(id, 1))
 
 	// A complete, empty list asks for nothing.
 	f.connections[1] = proto.ConnectionsResult{Typed: true, TakenAt: time.Now()}
-	rec = e.do("GET", "/jobs/"+id+"?buka=ulangi", nil, c)
+	rec = e.follow("/jobs/"+id+"?buka=ulangi", c)
 	wantNoBody(t, rec, `name="accept_connections"`)
 
 	f.err = orchestrator.ErrConnectionsRemain
@@ -924,7 +924,7 @@ func TestRebuildRetryAsksBackupTickBeforeDestruction(t *testing.T) {
 	f.drops = map[string]bool{id: true}
 	f.setGate(backupUnset)
 
-	rec := e.do("GET", "/jobs/"+id+"?buka=ulangi", nil, c)
+	rec := e.follow("/jobs/"+id+"?buka=ulangi", c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `name="backup_ack" value="1" required`, retryButton(id, 1))
 
@@ -946,7 +946,7 @@ func TestRebuildRetryAsksBackupTickBeforeDestruction(t *testing.T) {
 	storeJob(t, e.st, past, orchestrator.KindCreateReplica, 1, `{"master_server_id":2,"rebuild_old_master":true,"copy_began":true}`,
 		store.JobFailed, "Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika", "Salin data")
 	f.drops[past] = true
-	rec = e.do("GET", "/jobs/"+past+"?buka=ulangi", nil, c)
+	rec = e.follow("/jobs/"+past+"?buka=ulangi", c)
 	wantCode(t, rec, http.StatusOK)
 	wantNoBody(t, rec, `name="backup_ack"`)
 	wantCode(t, e.do("POST", "/jobs/"+past+"/retry", withToken(t, e, url.Values{}, "job_retry:"+past, "job", 1), c),

@@ -307,15 +307,39 @@ func safeNext(next string) string {
 // must not post here.
 func sameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		src := r.Header.Get("Origin")
-		if src == "" {
-			src = r.Header.Get("Referer")
-		}
-		u, err := url.Parse(src)
-		if src == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.Host != r.Host {
+		if !fromThisOrigin(r) {
 			http.Error(w, msgForbidden, http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// fromThisOrigin reports whether r's Origin (or, without one, Referer) is
+// this host over HTTPS; false when it carries neither.
+func fromThisOrigin(r *http.Request) bool {
+	src := r.Header.Get("Origin")
+	if src == "" {
+		src = r.Header.Get("Referer")
+	}
+	u, err := url.Parse(src)
+	return src != "" && err == nil && u.Scheme == "https" && u.Host != "" && u.Host == r.Host
+}
+
+// opensDialog reports whether the page of r opens the destructive dialog
+// that ?buka=name asks for (R-128): only for a request of this origin, as
+// the browser says (Sec-Fetch-Site) or, without that header, as posts are
+// judged (fromThisOrigin). Any other request gets the page without the
+// dialog.
+func opensDialog(r *http.Request, name string) bool {
+	if r.URL.Query().Get("buka") != name {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "":
+		return fromThisOrigin(r)
+	}
+	return false
 }

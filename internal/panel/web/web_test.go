@@ -175,6 +175,18 @@ func (e *env) do(method, path string, form url.Values, c *http.Cookie) *httptest
 	return rec
 }
 
+// follow is the GET of a link or redirect inside the panel, as a browser
+// sends it (Sec-Fetch-Site: same-origin): what ?buka= needs to open its
+// dialog.
+func (e *env) follow(path string, c *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(c)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
 func wantCode(t *testing.T, rec *httptest.ResponseRecorder, code int) {
 	t.Helper()
 	if rec.Code != code {
