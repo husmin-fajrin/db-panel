@@ -4956,7 +4956,13 @@ sesudah master baru bisa ditulisi, karantina tidak dikirim, dan peringatan serta
 tombolnya muncul. Agent juga menolak sendiri kiriman yang tidak atas tombol
 operator bila ia mencatat pembukaan seperti itu: "karantina ditolak: root membuka
 server ini atau mengubah perannya sesudah promote itu, dan pengiriman ini bukan
-atas tombol operator; server ini tidak diubah". "Ulangi dari tahap ini" pada
+atas tombol operator; server tidak diubah. Bila harus dikunci, jalankan di sini:
+sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source
+<host:port master baru>". Bila waktu pelepasan yang tercatat lebih baru daripada
+jam server itu: "karantina ditolak: waktu pelepasan oleh root yang tercatat lebih
+baru daripada jam server ini, jadi umurnya tidak diketahui; server tidak diubah.
+Bila harus dikunci, jalankan di sini: sudo dbpanel agent set-role quarantined,
+lalu sudo dbpanel agent set-source <host:port master baru>". "Ulangi dari tahap ini" pada
 promote yang selesai sebagian mengikuti aturan yang sama: tidak mengirim
 karantina ke server yang tertahan (log pekerjaannya: "Karantina tidak dikirim ke
 master lama <server>: agent-nya melaporkan root membukanya atau mengubah

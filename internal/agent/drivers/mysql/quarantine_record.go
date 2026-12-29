@@ -107,8 +107,18 @@ func (p *Pins) recordRootReleaseLocked() error {
 }
 
 // textPendingRefused is P850: a pending quarantine refused over a release.
+// The panel shows at most 300 characters of it, so it stays short.
 const textPendingRefused = "karantina ditolak: root membuka server ini atau mengubah perannya sesudah promote itu, " +
-	"dan pengiriman ini bukan atas tombol operator; server ini tidak diubah"
+	"dan pengiriman ini bukan atas tombol operator; server tidak diubah. " + textPendingRefusedExit
+
+// textPendingRefusedAhead is P949: the same over a release dated after this
+// server's clock, whose age cannot be told.
+const textPendingRefusedAhead = "karantina ditolak: waktu pelepasan oleh root yang tercatat lebih baru daripada jam " +
+	"server ini, jadi umurnya tidak diketahui; server tidak diubah. " + textPendingRefusedExit
+
+// textPendingRefusedExit ends both: what locks the server when that is wanted.
+const textPendingRefusedExit = "Bila harus dikunci, jalankan di sini: sudo dbpanel agent set-role quarantined, lalu " +
+	"sudo dbpanel agent set-source <host:port master baru>"
 
 // allowPendingQuarantine refuses a pending quarantine the operator did not
 // ask for (proto.QuarantineParams.HoldReleaseSec) when root released this
@@ -120,7 +130,10 @@ func (p *Pins) allowPendingQuarantine(within int64) error {
 		return nil
 	}
 	state, _, released, at := p.QuarantineRecords()
-	if state == proto.QuarantineRecordsOK && released != "" && at != 0 && time.Now().Unix()-at < within {
+	if now := time.Now().Unix(); state == proto.QuarantineRecordsOK && released != "" && at != 0 && now-at < within {
+		if at > now {
+			return &commands.ParamError{Msg: textPendingRefusedAhead}
+		}
 		return &commands.ParamError{Msg: textPendingRefused}
 	}
 	return nil
