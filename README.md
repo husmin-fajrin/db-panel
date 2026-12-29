@@ -599,7 +599,10 @@ dipakai agent di server ini bukan MySQL (misalnya proxy atau penerus port
 milik container), jadi kunci dan pemeriksaan panel di server ini bisa berlaku
 pada MySQL yang berbeda dari yang dipakai aplikasi." Peringatan tertutup
 begitu laporan berikutnya menyatakan prosesnya sesuai; laporan yang tidak
-bisa memeriksa, atau tidak ada, tidak menutupnya. Sebab jawaban terakhir
+bisa memeriksa, atau tidak ada, tidak menutupnya. Bila pengaturan datadir
+MySQL diubah sesudah agent berjalan, letak MySQL yang diingat agent bisa
+sudah usang; jalan keluarnya: mulai ulang agent dbpanel di server itu
+(`sudo systemctl restart dbpanel-agent`). Sebab jawaban terakhir
 tertulis di log agent (`sudo journalctl -u dbpanel-agent`), satu baris "MySQL
 process check changed" setiap kali jawabannya berubah.
 
