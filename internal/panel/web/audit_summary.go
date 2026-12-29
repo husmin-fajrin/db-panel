@@ -2,6 +2,8 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -27,6 +29,7 @@ const (
 	sumAction         // a confirmation's action
 	sumMode           // a promote mode: terencana, darurat
 	sumChanges        // settings_update's changes: key old → new, …
+	sumHash           // a SHA-256 in hex: whole
 )
 
 // auditSummaryRunes caps each value of a detail summary.
@@ -85,6 +88,16 @@ var auditDetailFields = []auditDetailField{
 	{"drop_data", "hapus data", sumFlag},
 	{"wipe_list", "kosongkan", sumList},
 	{"wipe_only", "hanya kosongkan", sumList},
+	// What a confirmation dialog showed and the operator acknowledged
+	// (R-125).
+	{"shown_databases", "database ditampilkan", sumText},                       // P924
+	{"approved_count", "database disetujui", sumText},                          // P925
+	{"approved_sha256", "sidik daftar disetujui (SHA-256)", sumHash},           // P926
+	{"accept_connections", "koneksi tersisa disetujui", sumFlag},               // P927
+	{"confirm_wipe", "penghapusan data disetujui", sumFlag},                    // P928
+	{"ack_own", "pernyataan Buka master dicentang", sumFlag},                   // P929
+	{"ack_sent", "pernyataan Teruskan promote dicentang", sumFlag},             // P930
+	{"shown_own_count", "transaksi hanya di master yang ditampilkan", sumText}, // P931
 	{"backup_ack", "cadangan sudah dipastikan", sumText},
 	{"old_master_dead", "master lama dipastikan mati", sumText},
 	{"master_last_report", "laporan terakhir master", sumTime},
@@ -242,6 +255,10 @@ func summaryValue(v any, how int, names map[int64]string) string {
 	}
 	s := fmt.Sprint(v)
 	switch how {
+	case sumHash:
+		if b, err := hex.DecodeString(s); err == nil && len(b) == sha256.Size {
+			return s
+		}
 	case sumID:
 		return "#" + s
 	case sumServer:

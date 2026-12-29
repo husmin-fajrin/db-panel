@@ -9757,7 +9757,13 @@ berhasil dan gagal, logout, perubahan pengaturan, tes Telegram, Siapkan
 master, Buat replika, tambah dan lepas database, setujui/ulangi/batalkan
 pekerjaan, serta semua tombol di "Kontrol replika". Setiap baris berisi
 waktu, pengguna, IP, tindakan, target, dan hasilnya (berhasil, atau alasan
-ditolak); sandi dan token tidak pernah dicatat. Pemasangan agent yang gagal
+ditolak); sandi dan token tidak pernah dicatat. Untuk pekerjaan yang dimulai
+lewat dialog konfirmasi, rinciannya juga memuat apa yang ditampilkan dan
+disetujui: "database ditampilkan", "database disetujui", "sidik daftar
+disetujui (SHA-256)" (atas nama database yang disetujui, diurutkan, satu
+nama per baris), "koneksi tersisa disetujui", "penghapusan data disetujui",
+"pernyataan Buka master dicentang", "pernyataan Teruskan promote dicentang",
+dan "transaksi hanya di master yang ditampilkan". Pemasangan agent yang gagal
 sesudah tokennya terbukti sah dicatat juga, dengan hasil "pemasangan agent
 gagal di tahap <tahap>: <sebab>". Perintah `reset-password` dan
 `reset-local-agent` di host panel dicatat dengan pengguna "perintah server"

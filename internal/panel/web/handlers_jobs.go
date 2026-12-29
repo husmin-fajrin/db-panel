@@ -766,13 +766,14 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 				return
 			}
 			if refused != "" {
-				a.audit(r, name, auditJob, job.ServerID, map[string]any{"job_id": job.ID, "kind": job.Kind,
-					"wipe_only": ack.WipeOnly}, refused)
+				detail["wipe_only"] = ack.WipeOnly
+				a.audit(r, name, auditJob, job.ServerID, detail, refused)
 				a.Logger.Warn("job action refused", "action", name, "job", job.ID, "err", refused)
 				a.renderJob(w, r, http.StatusBadRequest, refused)
 				return
 			}
 		}
+		auditJobAck(detail, job, name, ack)
 	} else if name == ActJobApprove && masterRestartApproval(job) {
 		// A light action (spec 5.1): its token may come through the
 		// password window. ack.Confirmed stays false: the orchestrator,
@@ -1115,6 +1116,8 @@ func (a *app) continueSent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	detail["ack_sent"] = r.PostFormValue("ack_sent") == "1"
+	auditShownOwnCount(detail, r)
 	if r.PostFormValue("ack_sent") != "1" {
 		detail["result"] = "no_tick"
 		a.audit(r, "promote_continue_sent", auditJob, job.ServerID, detail, msgContinueSentTick)
@@ -1209,6 +1212,8 @@ func (a *app) openMaster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	detail["ack_own"] = r.PostFormValue("ack_own") == "1"
+	auditShownOwnCount(detail, r)
 	// The tick before the token, as the emergency promote's: a post
 	// without it leaves the token unused.
 	if r.PostFormValue("ack_own") != "1" {
@@ -1267,6 +1272,7 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
 	backupAck := r.PostFormValue("backup_ack") == "1"
+	auditShownOwnCount(detail, r)
 	if in, gated := orchestrator.JobGateInput(job); gated {
 		var ack *bool
 		if in.Action == orchestrator.GatePromotePlanned {

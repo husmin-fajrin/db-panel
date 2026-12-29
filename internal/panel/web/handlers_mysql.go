@@ -1278,6 +1278,12 @@ func (a *app) createReplica(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Target = target
 	p.ForceDump = r.PostFormValue("force_dump") != ""
+	// What the form showed and the operator ticked (R-125).
+	auditApprovedList(detail, len(p.Inventory.Databases), selected)
+	detail["confirm_wipe"] = r.PostFormValue("confirm_wipe") != ""
+	if rebuild {
+		detail["accept_connections"] = acceptConnections
+	}
 	refuse := func(g gateRefusal) {
 		a.audit(r, "create_replica", auditReplica, p.Target, detail, g.outcome)
 		p.Flash, p.FlashJob = g.flash, g.flashJob
@@ -1876,6 +1882,13 @@ func (a *app) changeReplicaDatabases(w http.ResponseWriter, r *http.Request, act
 		detail = map[string]any{}
 	}
 	detail["databases"] = selected
+	// The add form lists what the replica does not follow, the remove form
+	// what it follows.
+	shown := len(p.Unfollowed)
+	if action == "remove_databases" {
+		shown = len(p.Followed)
+	}
+	auditApprovedList(detail, shown, selected)
 	if id != "" {
 		detail["job_id"] = id
 	}
