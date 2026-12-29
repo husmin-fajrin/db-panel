@@ -13,7 +13,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -340,6 +342,9 @@ func r135Safe(t *testing.T, how, safe, ledir string, inst *testmysql.Instance) {
 	pid := r135Facts(t, how, inst, inst.DataDir)
 	exe, _ := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
 	t.Logf("%s: mysqld binary %s, parent %s", how, exe, r135Comm(r135PPid(pid)))
+	if want, err := filepath.EvalSymlinks(inst.Layout().MysqldPath); err != nil || exe != want {
+		t.Errorf("%s: mysqld binary %s, want %s (%v)", how, exe, want, err)
+	}
 	if got := r135Comm(r135PPid(pid)); got != "mysqld_safe" {
 		t.Errorf("%s: parent is %s, want mysqld_safe", how, got)
 	}
@@ -359,6 +364,9 @@ func r135Safe(t *testing.T, how, safe, ledir string, inst *testmysql.Instance) {
 	r135WaitPing(t, inst)
 	second := r135Facts(t, how+", after RESTART", inst, inst.DataDir)
 	t.Logf("%s: RESTART: pid %d -> %d, parent now %s", how, pid, second, r135Comm(r135PPid(second)))
+	if got := r135Comm(r135PPid(second)); got != "mysqld_safe" {
+		t.Errorf("%s: after RESTART the parent is %s, want mysqld_safe", how, got)
+	}
 }
 
 func TestR135Measure_U1U2(t *testing.T) {
@@ -449,28 +457,63 @@ func TestR135Measure_U1U2(t *testing.T) {
 	}
 }
 
+// r135Namespaces turns on the two measurements that start programs in
+// namespaces of their own (the init script and Docker). The ordinary run of
+// this package starts neither.
+const r135Namespaces = "DBPANEL_TEST_MYSQL_NAMESPACES"
+
 // r135InitChild marks the run of the init script measurement inside its own
-// mount namespace.
+// namespaces.
 const r135InitChild = "DBPANEL_R135_INIT_CHILD"
 
+// r135OptIn skips unless the namespaced measurements were asked for.
+func r135OptIn(t *testing.T) {
+	t.Helper()
+	if os.Getenv(r135Namespaces) == "" {
+		t.Skip("set " + r135Namespaces + "=1 to run this measurement in namespaces of its own")
+	}
+}
+
 // r135Reexec runs the current test again under unshare with flags, with env
-// set, and reports its output.
+// set, and reports its output. The run has a PID namespace of its own, whose
+// first process it is: when it ends, however it ends, the kernel kills every
+// process it started. It dies with this process too.
 func r135Reexec(t *testing.T, env string, flags ...string) {
 	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("needs root for unshare")
 	}
-	if _, err := exec.LookPath("unshare"); err != nil {
-		t.Skip("needs unshare")
+	ns := append(append([]string{}, flags...), "--pid", "--fork", "--kill-child", "--mount-proc", "--propagation", "private")
+	if out, err := exec.Command("unshare", append(append([]string{}, ns...), "true")...).CombinedOutput(); err != nil {
+		t.Skipf("unshare cannot make the namespaces: %v %s", err, out)
 	}
-	args := append(append([]string{}, flags...), "--propagation", "private", os.Args[0],
-		"-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=8m")
-	cmd := exec.Command("unshare", args...)
+	cmd := exec.Command("unshare", append(ns, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=8m")...)
 	cmd.Env = append(os.Environ(), env+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	// Pdeathsig follows the thread that started the process.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	out, err := cmd.CombinedOutput()
-	t.Logf("in its own namespace:\n%s", out)
+	t.Logf("in its own namespaces:\n%s", out)
 	if err != nil {
-		t.Fatalf("the run in its own namespace failed: %v", err)
+		t.Fatalf("the run in its own namespaces failed: %v", err)
+	}
+	if strings.Contains(string(out), "--- SKIP: "+t.Name()) {
+		t.Skip("skipped in its own namespaces, see above")
+	}
+}
+
+// r135PrivateDirs hides each of dirs that exists behind an empty tmpfs, in
+// the mount namespace of the run.
+func r135PrivateDirs(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, ""); err != nil {
+			t.Skipf("cannot mount a tmpfs on %s: %v", dir, err)
+		}
 	}
 }
 
@@ -479,8 +522,14 @@ func r135Reexec(t *testing.T, env string, flags ...string) {
 // script belongs to the host's 8.0 package.
 func TestR135Measure_U1U2InitScript(t *testing.T) {
 	const script = "/etc/init.d/mysql"
-	if _, err := os.Stat(script); err != nil {
-		t.Skip("no " + script)
+	r135OptIn(t)
+	for _, need := range []string{script, "/usr/bin/mysqld_safe", "/etc/mysql"} {
+		if _, err := os.Stat(need); err != nil {
+			t.Skip("no " + need)
+		}
+	}
+	if _, err := user.Lookup("mysql"); err != nil {
+		t.Skip(err)
 	}
 	if os.Getenv(testmysql.EnvPath) != "" {
 		t.Skip("the init script runs /usr/sbin/mysqld, not another build")
@@ -489,6 +538,8 @@ func TestR135Measure_U1U2InitScript(t *testing.T) {
 		r135Reexec(t, r135InitChild, "-m")
 		return
 	}
+	// The script makes /var/run/mysqld when it is missing: not on the host.
+	r135PrivateDirs(t, "/run")
 	inst := testmysql.Start(t, testmysql.Options{})
 	if series := r135Series(t, inst); series != "8.0" {
 		t.Fatalf("the host's init script measured with series %s", series)
@@ -519,7 +570,7 @@ func TestR135Measure_U1U2InitScript(t *testing.T) {
 		}
 	}
 	if err := syscall.Mount(etc, "/etc/mysql", "", syscall.MS_BIND, ""); err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot mount over /etc/mysql: %v", err)
 	}
 	t.Cleanup(func() { syscall.Unmount("/etc/mysql", syscall.MNT_DETACH) })
 	// Set once the server runs: mysqld_safe writes its last log lines after
@@ -551,9 +602,15 @@ func TestR135Measure_U1U2InitScript(t *testing.T) {
 	out, _ := os.ReadFile(log.Name())
 	t.Logf("%s start: %v\n%s", script, err, out)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("%s could not start MySQL here: %v", script, err)
 	}
-	r135WaitPing(t, inst)
+	db := rootDB(t, inst)
+	for deadline := time.Now().Add(time.Minute); db.Ping() != nil; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			b, _ := os.ReadFile(inst.ErrorLog)
+			t.Skipf("%s could not start MySQL here:\n%s", script, b)
+		}
+	}
 	pid := r135Facts(t, "init script", inst, inst.DataDir)
 	safe = r135PPid(pid)
 	if got := r135Comm(safe); got != "mysqld_safe" {

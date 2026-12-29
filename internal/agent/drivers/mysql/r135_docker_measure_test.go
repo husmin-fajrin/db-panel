@@ -4,8 +4,9 @@ package mysql_test
 // from the host, over a published port (with and without docker-proxy) and
 // over a socket shared by a bind mount. The containers run this machine's
 // own mysqld from bind mounts, so no image is pulled. Docker runs in the
-// test's own network and mount namespace, which leaves the host's network
-// and /run alone. The results are in
+// test's own network, mount and PID namespaces, with its own configuration
+// and directories, which leaves the host's network, /run and Docker alone.
+// It runs only when DBPANEL_TEST_MYSQL_NAMESPACES is set. The results are in
 // docs/superpowers/ledgers/2026-12-29-r135-measurements.md.
 
 import (
@@ -24,7 +25,11 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 )
 
-const r135DockerChild = "DBPANEL_R135_DOCKER_CHILD"
+const (
+	r135DockerChild = "DBPANEL_R135_DOCKER_CHILD"
+	// r135DockerDir hands dockerd's directory to the run in the namespaces.
+	r135DockerDir = "DBPANEL_R135_DOCKER_DIR"
+)
 
 // r135LoopbackUp brings up lo of a new network namespace.
 func r135LoopbackUp(t *testing.T) {
@@ -53,21 +58,35 @@ type r135Docker struct {
 	done chan struct{}
 }
 
+// try runs the docker client against this daemon.
+func (d *r135Docker) try(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + d.dir + "/d.sock"}, args...)...)
+	// The client's own settings are the test's, not the user's.
+	cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+d.dir+"/client")
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 func (d *r135Docker) run(t *testing.T, args ...string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", append([]string{"-H", "unix://" + d.dir + "/d.sock"}, args...)...).CombinedOutput()
+	out, err := d.try(args...)
 	if err != nil {
 		t.Fatalf("docker %v: %v\n%s", args, err, out)
 	}
-	return strings.TrimSpace(string(out))
+	return out
 }
 
+// start starts dockerd and skips the test when it cannot.
 func (d *r135Docker) start(t *testing.T, extra ...string) {
 	t.Helper()
-	args := append([]string{"--data-root", d.dir + "/root", "--exec-root", d.dir + "/exec", "--pidfile", d.dir + "/pid",
-		"-H", "unix://" + d.dir + "/d.sock"}, extra...)
+	config := d.dir + "/daemon.json"
+	if err := os.WriteFile(config, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"--config-file", config, "--data-root", d.dir + "/root", "--exec-root", d.dir + "/exec",
+		"--pidfile", d.dir + "/pid", "-H", "unix://" + d.dir + "/d.sock", "--cgroup-parent", "/" + filepath.Base(d.dir)}, extra...)
 	d.cmd = exec.Command("dockerd", args...)
 	log, err := os.OpenFile(d.dir+"/log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -75,37 +94,66 @@ func (d *r135Docker) start(t *testing.T, extra ...string) {
 	}
 	defer log.Close()
 	d.cmd.Stdout, d.cmd.Stderr = log, log
+	d.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := d.cmd.Start(); err != nil {
-		t.Fatal(err)
+		d.cmd = nil
+		t.Skipf("dockerd cannot start: %v", err)
 	}
 	d.done = make(chan struct{})
 	go func(cmd *exec.Cmd, done chan struct{}) { cmd.Wait(); close(done) }(d.cmd, d.done)
-	for deadline := time.Now().Add(time.Minute); exec.Command("docker", "-H", "unix://"+d.dir+"/d.sock", "version").Run() != nil; time.Sleep(200 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		if _, err := d.try("version"); err == nil {
+			return
+		}
+		exited := false
+		select {
+		case <-d.done:
+			exited = true
+		default:
+		}
+		if exited || time.Now().After(deadline) {
 			b, _ := os.ReadFile(d.dir + "/log")
-			t.Fatalf("dockerd did not start:\n%s", b)
+			t.Skipf("dockerd cannot start here:\n%s", b)
 		}
 	}
 }
 
-// stop removes every container and ends dockerd (and its containerd).
+// stop removes the containers and ends dockerd. It never fails fast: what
+// the docker client answers, dockerd and its process group are ended. The
+// PID namespace takes whatever is left.
 func (d *r135Docker) stop(t *testing.T) {
 	t.Helper()
 	if d.cmd == nil {
 		return
 	}
-	if ids := d.run(t, "ps", "-aq"); ids != "" {
-		d.run(t, append([]string{"rm", "-f"}, strings.Fields(ids)...)...)
+	if ids, err := d.try("ps", "-aq"); err != nil {
+		t.Logf("docker ps: %v %s", err, ids)
+	} else if ids != "" {
+		if out, err := d.try(append([]string{"rm", "-f"}, strings.Fields(ids)...)...); err != nil {
+			t.Errorf("docker rm: %v %s", err, out)
+		}
 	}
 	d.cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-d.done:
 	case <-time.After(time.Minute):
-		d.cmd.Process.Kill()
+		syscall.Kill(-d.cmd.Process.Pid, syscall.SIGKILL)
 		<-d.done
 		t.Error("dockerd did not stop on SIGTERM")
 	}
 	d.cmd = nil
+}
+
+// r135RemoveCgroups removes the empty control groups a dockerd with this
+// cgroup parent leaves behind; a group in use is not empty and stays.
+func r135RemoveCgroups(parent string) {
+	for _, pattern := range []string{"/sys/fs/cgroup/*/" + parent + "/*", "/sys/fs/cgroup/*/" + parent,
+		"/sys/fs/cgroup/" + parent + "/*", "/sys/fs/cgroup/" + parent} {
+		dirs, _ := filepath.Glob(pattern)
+		for _, dir := range dirs {
+			os.Remove(dir)
+		}
+	}
 }
 
 // container runs inst's mysqld, with inst's config, in a container that
@@ -149,6 +197,9 @@ func r135SocketFacts(t *testing.T, how string, inst *testmysql.Instance, service
 	ownSame, serviceSame := r135SameDir(t, pid, inst.DataDir), r135SameDir(t, pid, service)
 	t.Logf("%s, socket: SO_PEERCRED pid=%d comm=%s parent=%s cwd=%q same-inode-as-its-datadir=%v same-inode-as-service-datadir=%v pid file=%q",
 		how, pid, r135Comm(pid), r135Comm(r135PPid(pid)), cwd, ownSame, serviceSame, strings.TrimSpace(string(pidFile)))
+	if parent := r135Comm(r135PPid(pid)); !strings.HasPrefix(parent, "containerd-shim") {
+		t.Errorf("%s, socket: parent is %s, want containerd-shim", how, parent)
+	}
 	if r135Comm(pid) != "mysqld" || !ownSame || serviceSame != wantSame {
 		t.Errorf("%s, socket: comm %s, own datadir %v, service datadir %v; want mysqld, true, %v", how, r135Comm(pid), ownSame, serviceSame, wantSame)
 	}
@@ -158,26 +209,33 @@ func r135SocketFacts(t *testing.T, how string, inst *testmysql.Instance, service
 }
 
 func TestR135Measure_U4(t *testing.T) {
-	if _, err := exec.LookPath("dockerd"); err != nil {
-		t.Skip("no dockerd")
+	r135OptIn(t)
+	for _, tool := range []string{"dockerd", "docker", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(err)
+		}
 	}
 	if os.Getenv(r135DockerChild) == "" {
+		// Made and removed out here, so that a run that dies leaves
+		// neither dockerd's directory nor its control groups.
+		dir, err := os.MkdirTemp("/var/tmp", "mysqltest-docker-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			r135RemoveCgroups(filepath.Base(dir))
+			if err := os.RemoveAll(dir); err != nil {
+				t.Error(err)
+			}
+		})
+		t.Setenv(r135DockerDir, dir)
 		r135Reexec(t, r135DockerChild, "-n", "-m")
 		return
 	}
 	r135LoopbackUp(t)
-	if err := syscall.Mount("tmpfs", "/run", "tmpfs", 0, ""); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp("/var/tmp", "mysqltest-docker-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
+	// Nothing of the host's Docker is read or written.
+	r135PrivateDirs(t, "/run", "/etc/docker", "/etc/containerd", "/var/lib/docker", "/var/lib/containerd")
+	dir := os.Getenv(r135DockerDir)
 	d := &r135Docker{dir: dir}
 
 	open := testmysql.Options{ExtraArgs: []string{"bind-address=0.0.0.0"}}
@@ -215,6 +273,10 @@ func TestR135Measure_U4(t *testing.T) {
 
 	d.start(t)
 	d.run(t, "import", tarball, "r135base")
+	// A container with a published port has to work here at all.
+	if out, err := d.try("run", "--rm", "-p", "18080:18080", "-v", "/usr:/usr:ro", "r135base", "/usr/bin/true"); err != nil {
+		t.Skipf("docker cannot run a container here: %v %s", err, out)
+	}
 	t.Logf("MySQL series %s, docker %s", series, d.run(t, "version", "--format", "{{.Server.Version}}"))
 
 	// A second MySQL, its data its own, in a container.
@@ -247,10 +309,7 @@ func TestR135Measure_U4(t *testing.T) {
 		linode, _, listening := r135Inode(other.Port, 0, r135Listen)
 		c, err := r135Greeting(host + ":" + strconv.Itoa(other.Port))
 		if err != nil {
-			t.Logf("no userland proxy, %s: host has a listening socket=%v (inode %q); connect: %v", host, listening, linode, err)
-			if host != "127.0.0.1" {
-				t.Errorf("no userland proxy: %s: %v", host, err)
-			}
+			t.Errorf("no userland proxy, %s: host has a listening socket=%v (inode %q); connect: %v", host, listening, linode, err)
 			continue
 		}
 		_, suid, found := r135Inode(c.remote, c.local, r135Established)

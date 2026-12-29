@@ -190,6 +190,9 @@ func TestR135Measure_U6(t *testing.T) {
 	dUUID, cUUID := r135Value(t, d, "server_uuid"), r135Value(t, c, "server_uuid")
 	cnf, dSet, cSet := r135AutoCnf(t, recipient), r135Value(t, d, "gtid_executed"), r135Value(t, c, "gtid_executed")
 	pid := r135PeerPID(t, recipient.Socket)
+	if dSet != dUUID+":1-5" || cSet != cUUID+":1-2" {
+		t.Errorf("before: donor %q, recipient %q; want 1-5 and 1-2 of their own", dSet, cSet)
+	}
 	t.Logf("before: donor uuid %s gtid_executed %q", dUUID, dSet)
 	t.Logf("before: recipient uuid %s gtid_executed %q auto.cnf %q pid %d", cUUID, cSet, cnf, pid)
 
@@ -213,6 +216,9 @@ func TestR135Measure_U6(t *testing.T) {
 	if after == dUUID {
 		t.Error("the recipient took the donor's uuid")
 	}
+	if purged != dSet || !r135SameDir(t, newPid, recipient.DataDir) {
+		t.Errorf("gtid_purged %q, donor's set %q; cwd is datadir=%v", purged, dSet, r135SameDir(t, newPid, recipient.DataDir))
+	}
 	if set != dSet || !gone || newPid == pid {
 		t.Errorf("gtid_executed %q, donor's %q; own database gone=%v; pid %d -> %d", set, dSet, gone, pid, newPid)
 	}
@@ -221,6 +227,53 @@ func TestR135Measure_U6(t *testing.T) {
 	t.Logf("after one write on the recipient: gtid_executed %q", written)
 	if r135Highest(t, written, cUUID) != 1 || r135Highest(t, written, dUUID) != r135Highest(t, dSet, dUUID) {
 		t.Errorf("gtid_executed %q: want %s:1 beside the donor's set %q", written, cUUID, dSet)
+	}
+}
+
+// CLONE when the donor holds transactions of the recipient: the donor
+// followed it for a while, and the recipient wrote once more afterwards, as
+// an old master does that is rebuilt from the server promoted in its place.
+func TestR135Measure_U6_DonorHasRecipients(t *testing.T) {
+	donor, d := amStart(t, cloneArgs...)
+	recipient, c := amStart(t, cloneArgs...)
+	r135Series(t, donor)
+	host := testmysql.HostIP(t)
+	const user = "dbpanel_klon_0000000a"
+	am2Create(t, d, user, host, amPassword, "BACKUP_ADMIN")
+	amExec(t, c, "CREATE USER am_feed@'%' IDENTIFIED BY '"+amPassword+"'", "GRANT REPLICATION SLAVE ON *.* TO am_feed@'%'",
+		"CREATE DATABASE db", "CREATE TABLE db.t (id INT PRIMARY KEY)")
+	am2Point(t, d, recipient, r135Feed, "")
+	am2Streaming(t, c, d)
+	amExec(t, d, "STOP REPLICA", "RESET REPLICA ALL")
+	// The recipient's sending thread outlives STOP REPLICA for a while, and
+	// the agent refuses to clone over a server that is being read.
+	for _, id := range am2Dumps(t, c, r135Feed) {
+		amExec(t, c, "KILL "+id)
+	}
+	am2Until(t, "the donor's binlog dump session gone", 30*time.Second, func() (bool, string) {
+		left := am2Dumps(t, c, r135Feed)
+		return len(left) == 0, strings.Join(left, ",")
+	})
+	amExec(t, c, "INSERT INTO db.t VALUES (1)")
+
+	dUUID, cUUID := r135Value(t, d, "server_uuid"), r135Value(t, c, "server_uuid")
+	dSet, cSet := r135Value(t, d, "gtid_executed"), r135Value(t, c, "gtid_executed")
+	t.Logf("before: donor %s gtid_executed %q; recipient %s gtid_executed %q", dUUID, dSet, cUUID, cSet)
+	if r135Highest(t, dSet, dUUID) != 2 || r135Highest(t, dSet, cUUID) != 4 || r135Highest(t, cSet, cUUID) != 5 {
+		t.Fatalf("setup: donor %q, recipient %q; want 2 of the donor's own, and 4 and 5 of the recipient's", dSet, cSet)
+	}
+	snapshotResult(t, rootRig(recipient).run(t, "mysql.cloneFrom",
+		proto.SnapshotParams{Host: host, Port: donor.Port, User: user, Password: amPassword, SSL: true, EstimateBytes: 1 << 20}))
+	set, uuid := r135Value(t, c, "gtid_executed"), r135Value(t, c, "server_uuid")
+	t.Logf("after CLONE: recipient uuid %s gtid_executed %q, highest of its own uuid %d", uuid, set, r135Highest(t, set, cUUID))
+	if uuid != cUUID || set != dSet || r135Highest(t, set, cUUID) != 4 {
+		t.Errorf("after CLONE: uuid %s, gtid_executed %q; want its own uuid and the donor's set, its own up to 4", uuid, set)
+	}
+	amExec(t, c, "INSERT INTO db.t VALUES (2)")
+	written := r135Value(t, c, "gtid_executed")
+	t.Logf("after one write on the recipient: gtid_executed %q, highest of its own uuid %d", written, r135Highest(t, written, cUUID))
+	if got := r135Highest(t, written, cUUID); got != 5 {
+		t.Errorf("the next transaction of the recipient's uuid is %d, want 5 (the number the lost write had)", got)
 	}
 }
 
@@ -365,7 +418,34 @@ func r135Refused(t *testing.T, st map[string]string) {
 	if st["Last_IO_Errno"] != "13114" || !strings.Contains(st["Last_IO_Error"], "1236") || st["Replica_IO_Running"] != "No" {
 		t.Errorf("IO=%s errno %s %q; want stopped with 13114 carrying 1236", st["Replica_IO_Running"], st["Last_IO_Errno"], st["Last_IO_Error"])
 	}
+	if st["Replica_SQL_Running"] != "Yes" || st["Last_SQL_Errno"] != "0" {
+		t.Errorf("SQL=%s errno %s; want still running", st["Replica_SQL_Running"], st["Last_SQL_Errno"])
+	}
 }
+
+// r135SameSet reports whether two GTID sets hold the same transactions.
+func r135SameSet(t *testing.T, db *sql.DB, a, b string) bool {
+	t.Helper()
+	return amString(t, db, "SELECT GTID_SUBSET(?, ?) AND GTID_SUBSET(?, ?)", a, b, b, a) == "1"
+}
+
+// state asserts what both servers hold: their gtid_executed and their rows.
+func (s *r135Restore) state(t *testing.T, masterSet, replicaSet, masterRows, replicaRows string) {
+	t.Helper()
+	for _, side := range []struct {
+		name      string
+		db        *sql.DB
+		set, rows string
+	}{{"master", s.m, masterSet, masterRows}, {"replica", s.r, replicaSet, replicaRows}} {
+		if got := r135Value(t, side.db, "gtid_executed"); !r135SameSet(t, side.db, got, side.set) {
+			t.Errorf("%s gtid_executed = %q, want %q", side.name, got, side.set)
+		}
+		r135Expect(t, side.name+" rows", r135Rows(t, side.db), side.rows)
+	}
+}
+
+// own is the set of the first uuid's transactions 1 to n.
+func (s *r135Restore) own(n int) string { return s.uuid + ":1-" + strconv.Itoa(n) }
 
 func r135Expect(t *testing.T, what, got, want string) {
 	t.Helper()
@@ -394,13 +474,15 @@ func TestR135Measure_U7_ReconnectWhileBehind(t *testing.T) {
 	s := r135NewRestore(t)
 	s.restore(t, false)
 	r135Refused(t, s.observe(t, "reconnect while the master is behind"))
+	s.state(t, s.own(5), s.own(10), "1:base", r135Lost)
 
 	r135Insert(t, s.m, 21, 8, "new")
 	r135Refused(t, s.observe(t, "master wrote past, replica not restarted"))
+	s.state(t, s.own(13), s.own(10), r135New(8), r135Lost)
 	amExec(t, s.r, "STOP REPLICA", "START REPLICA")
 	r135Silent(t, s.observe(t, "replication started again after the master wrote past"))
-	r135Expect(t, "master rows", r135Rows(t, s.m), r135New(8))
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Past)
+	// Equal sets, different rows.
+	s.state(t, s.own(13), s.own(13), r135New(8), r135Past)
 }
 
 // The replica is stopped during the restore and connects only after the
@@ -421,15 +503,15 @@ func r135AfterWrites(t *testing.T, n int, newUUID bool) (*r135Restore, map[strin
 func TestR135Measure_U7_StillBehind(t *testing.T) {
 	s, st := r135AfterWrites(t, 2, false)
 	r135Refused(t, st)
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Lost)
+	s.state(t, s.own(7), s.own(10), r135New(2), r135Lost)
 }
 
-// The master has written exactly as many transactions as it lost.
+// The master has written exactly as many transactions as it lost: both
+// sets are equal and all but the first row differ.
 func TestR135Measure_U7_Level(t *testing.T) {
 	s, st := r135AfterWrites(t, 5, false)
 	r135Silent(t, st)
-	r135Expect(t, "master rows", r135Rows(t, s.m), r135New(5))
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Lost)
+	s.state(t, s.own(10), s.own(10), r135New(5), r135Lost)
 }
 
 // The master has written past the replica's position; later a transaction
@@ -437,14 +519,14 @@ func TestR135Measure_U7_Level(t *testing.T) {
 func TestR135Measure_U7_Past(t *testing.T) {
 	s, st := r135AfterWrites(t, 8, false)
 	r135Silent(t, st)
-	r135Expect(t, "master rows", r135Rows(t, s.m), r135New(8))
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Past)
+	s.state(t, s.own(13), s.own(13), r135New(8), r135Past)
 
 	amExec(t, s.m, "UPDATE db.t SET v='changed' WHERE id=21")
 	st = s.observe(t, "master updates a row whose transaction the replica skipped")
 	if st["Last_SQL_Errno"] != "1032" || st["Replica_SQL_Running"] != "No" {
 		t.Errorf("SQL=%s errno %s %q; want stopped with 1032", st["Replica_SQL_Running"], st["Last_SQL_Errno"], st["Last_SQL_Error"])
 	}
+	s.state(t, s.own(14), s.own(13), strings.Replace(r135New(8), "21:new", "21:changed", 1), r135Past)
 }
 
 // S5: the restore also loses auto.cnf, so the master has a new uuid.
@@ -457,28 +539,41 @@ func r135NewUUID(t *testing.T, s *r135Restore) string {
 	return uuid
 }
 
+const r135Both = r135Lost + " 21:new 22:new 23:new 24:new 25:new 26:new 27:new 28:new"
+
+// newUUIDState asserts the end of both new-uuid cases: the master holds the
+// first uuid only up to the copy, the replica still has all of it, so the
+// sets differ by what was lost.
+func (s *r135Restore) newUUIDState(t *testing.T, uuid string) {
+	t.Helper()
+	s.state(t, s.own(5)+","+uuid+":1-8", s.own(10)+","+uuid+":1-8", r135New(8), r135Both)
+	m, r := r135Value(t, s.m, "gtid_executed"), r135Value(t, s.r, "gtid_executed")
+	onlyReplica := amString(t, s.r, "SELECT GTID_SUBTRACT(?, ?)", r, m)
+	onlyMaster := amString(t, s.r, "SELECT GTID_SUBTRACT(?, ?)", m, r)
+	t.Logf("GTIDs only on the replica %q, only on the master %q", onlyReplica, onlyMaster)
+	if onlyReplica != s.uuid+":6-10" || onlyMaster != "" {
+		t.Errorf("only on the replica %q, only on the master %q; want %s:6-10 and nothing", onlyReplica, onlyMaster, s.uuid)
+	}
+}
+
 // The replica keeps running during the restore.
 func TestR135Measure_U7_NewUUIDAtOnce(t *testing.T) {
 	s := r135NewRestore(t)
 	s.restore(t, true)
 	uuid := r135NewUUID(t, s)
 	r135Silent(t, s.observe(t, "new uuid, reconnect before any write"))
+	s.state(t, s.own(5), s.own(10), "1:base", r135Lost)
 	r135Insert(t, s.m, 21, 8, "new")
 	r135Silent(t, s.observe(t, "new uuid, after 8 writes"))
-	set := r135Value(t, s.m, "gtid_executed")
-	if r135Highest(t, set, uuid) != 8 || r135Highest(t, set, s.uuid) != s.atCopy {
-		t.Errorf("master gtid_executed %q: want %s up to 8 and %s up to %d", set, uuid, s.uuid, s.atCopy)
-	}
-	r135Expect(t, "master rows", r135Rows(t, s.m), r135New(8))
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Lost+" 21:new 22:new 23:new 24:new 25:new 26:new 27:new 28:new")
+	s.newUUIDState(t, uuid)
 }
 
 // The replica connects only after the master with the new uuid has written.
 func TestR135Measure_U7_NewUUIDAfterWrites(t *testing.T) {
 	s, st := r135AfterWrites(t, 8, true)
-	r135NewUUID(t, s)
+	uuid := r135NewUUID(t, s)
 	r135Silent(t, st)
-	r135Expect(t, "replica rows", r135Rows(t, s.r), r135Lost+" 21:new 22:new 23:new 24:new 25:new 26:new 27:new 28:new")
+	s.newUUIDState(t, uuid)
 }
 
 // U8: the service's MySQL is stopped and another data directory is started
