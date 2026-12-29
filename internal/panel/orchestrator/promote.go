@@ -1650,6 +1650,7 @@ func (r *Runner) sendQuarantine(ctx context.Context, promID, oldID, newID int64,
 		// Refused: the agent answered; its words are labelled in the
 		// detail (QuarantineRefusal finds them for T18).
 		_, refused := fromAgent(err)
+		r.tellGrantsFailed(oldID, err)
 		r.markQuarantine(promID, oldID, true, truncate(r.agentErrText(err), maxLogLine), &tried, refused)
 		return res, err
 	}

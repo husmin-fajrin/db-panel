@@ -230,6 +230,17 @@ func RequestID(ctx context.Context) string {
 // with needs_local_approval, a ParamError with bad_params, anything else
 // as an internal error.
 func errorResponse(id string, err error) proto.Response {
+	resp := errorKind(id, err)
+	// An account failure also carries its report by itself, for the panel.
+	var an interface{ AccountNote() string }
+	if errors.As(err, &an) {
+		resp.Error.AccountNote = an.AccountNote()
+	}
+	return resp
+}
+
+// errorKind is errorResponse's answer by the error's type.
+func errorKind(id string, err error) proto.Response {
 	var lae *LocalActionError
 	if errors.As(err, &lae) {
 		return proto.ErrorResponse(id, proto.CodeNeedsLocalApproval, lae.Msg)

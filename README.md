@@ -5747,7 +5747,7 @@ menggantikan langkah SQL dengan tangan:
 
 Saat mengarantina, agent memeriksa hak akun MySQL yang disimpannya yang
 dipakai untuk memasang dan menjaga karantina: `SYSTEM_VARIABLES_ADMIN`,
-`CONNECTION_ADMIN`, dan `PROCESS` (dibaca langsung dari akunnya; hak yang
+`CONNECTION_ADMIN`, `PROCESS`, dan `SELECT` (dibaca langsung dari akunnya; hak yang
 hanya dipegang lewat role dihitung kurang). Pemeriksaan ini tidak pernah
 menolak karantina dan menunda jawabannya paling lama 5 detik; hasilnya hanya
 laporan. Laporan itu tampil di log pekerjaan promote dan sesudah tombol
@@ -5755,8 +5755,8 @@ laporan. Laporan itu tampil di log pekerjaan promote dan sesudah tombol
 itu, kalimat panel di depannya adalah "Karantina sudah terpasang lagi.").
 Panel juga membuka peringatan **Hak akun MySQL master lama**, satu per server,
 termasuk untuk karantina yang dikirim ulang tanpa pekerjaan (agent sempat
-terputus). Peringatan itu berisi pesan agent dan kalimat "Sesudah haknya
-dilengkapi, klik Segarkan di kartu MySQL halaman server itu; peringatan ini
+terputus). Peringatan itu berisi pesan agent dan kalimat "Sesudah akunnya
+dibetulkan, klik Segarkan di kartu MySQL halaman server itu; peringatan ini
 tertutup bila panel tidak lagi melihat hak yang kurang." Ia juga tertutup bila
 karantina berikutnya dijawab tanpa laporan, atau server itu tidak lagi
 dikarantina. Teksnya:
@@ -5764,20 +5764,27 @@ dikarantina. Teksnya:
 - "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai penjaga karantina, sehingga penjaga bisa gagal menjaga server ini tetap baca-saja (read-only). Karantina tetap dipasang. Jalankan di server ini: sudo dbpanel agent grant-admin. Yang kurang: `<daftar hak>`"
 - "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apakah lengkap. Karantina tetap dipasang. Sesudah MySQL server ini bisa dibaca, jalankan di server ini: sudo dbpanel agent grant-admin (ia menyebut hak yang kurang, atau bahwa tidak ada); bila perintah itu menolak akun yang tersimpan, jalankan sudo dbpanel agent reset-admin"
 
-Bila karantinanya **gagal** (misalnya akun itu tidak bisa memasang baca-saja),
-pesan galatnya disambung dengan salah satu teks ini, diikuti satu cara
-memperbaikinya sesuai keadaan server:
+Bila karantinanya **gagal karena akun itu** (MySQL menolak sebuah perintah
+karena hak kurang, atau menolak login dengan galat 1045 atau 1698), pesan
+galatnya disambung dengan cara membetulkan akunnya. Penolakan demi keamanan
+(misalnya server sengaja dibuka root, atau master baru belum dipromosikan) dan
+galat lain (MySQL terlalu sibuk, jaringan) tidak diberi cara apa pun. Peringatan
+**Hak akun MySQL master lama** juga dibuka oleh kiriman ulang yang gagal seperti
+ini, berisi cara itu secara utuh, satu per server. Teksnya:
 
-- "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai untuk memasang dan menjaga karantina: `<daftar hak>`. `<cara>`"
-- "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`). `<cara>`"
+- Hak kurang: "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai untuk memasang dan menjaga karantina: `<daftar hak>`. `<cara>`"
+- Login ditolak: "MySQL menolak login akun admin yang tersimpan di agent server ini (`<sebab>`). `<cara>`"
+- Perintah ditolak tetapi haknya tidak bisa dibaca: "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apa yang kurang."
 
-Cara itu salah satu dari:
+Cara untuk hak kurang salah satu dari:
 
-- Server dipin dikarantina, `super_read_only` dan `read_only` ON: "Jalankan di server ini: sudo dbpanel agent grant-admin, lalu pasang karantina lagi." Bila login yang tersimpan ditolak: "Jalankan di server ini: sudo dbpanel agent reset-admin, lalu pasang karantina lagi."
-- `super_read_only` OFF: "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`; lalu pasang karantina lagi."
-- `super_read_only` ON, belum dipin dikarantina: "super_read_only server ini ON, jadi MySQL menolak GRANT, dan grant-admin hanya bekerja di server yang dipin dikarantina. Jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source `<host:port master baru>`, lalu sudo dbpanel agent grant-admin, lalu pasang karantina lagi."
-- Login yang tersimpan ditolak, di keadaan lain: "Sebagai root MySQL di server ini jalankan SET PERSIST super_read_only = ON; lalu di server ini: sudo dbpanel agent reset-admin, lalu pasang karantina lagi." Bila server belum dipin dikarantina, sebelum `reset-admin` disisipkan "sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source `<host:port master baru>`, lalu".
-- Keadaan server tidak bisa dibaca: "Sesudah MySQL server ini bisa dibaca, pasang karantina lagi; bila haknya masih kurang, pesannya menyebut cara memberinya."
+- Server dipin dikarantina dan sudah baca-saja penuh: "Jalankan di server ini: sudo dbpanel agent grant-admin."
+- Server belum baca-saja penuh: "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`."
+- Server baca-saja penuh tetapi belum dipin dikarantina: "Server ini masih terkunci baca-saja penuh, jadi MySQL menolak GRANT dan grant-admin belum bisa dipakai; selama itu server ini tidak menerima tulisan aplikasi. Begitu kuncinya tidak terpasang lagi, sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`."
+
+Cara untuk login ditolak: "Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin MySQL yang bisa masuk, lalu tekan Hubungkan MySQL." Bila server dipin dikarantina, disambung: "Atau jalankan di server ini: sudo dbpanel agent reset-admin (ia menolak bila server ini belum terkunci baca-saja; pakai cara di atas)."
+
+Sesudah cara itu selalu ada: "Sesudah itu tekan lagi tombol yang sama di panel, atau jalankan lagi perintah yang sama (karantina yang masih tertunda juga dikirim lagi sendiri oleh panel)."
 
 Hak yang dicabut sebagian (`partial_revokes`) hanya dihitung kurang oleh
 `grant-admin`; `GRANT` pada `*.*` mengembalikannya. **Hubungkan MySQL**,

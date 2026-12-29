@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -74,3 +76,73 @@ func TestQuarantineGrantsReachTheOperator(t *testing.T) {
 		t.Fatal("alert still open after a complete inventory")
 	}
 }
+
+// TestFailedQuarantineSendRaisesGrantsAlert (R355): a send without a job
+// that fails for the agent's account opens the alert with the remedy whole,
+// once however often it is retried; another failure opens none; a later good
+// send closes it.
+func TestFailedQuarantineSendRaisesGrantsAlert(t *testing.T) {
+	clk := &retryClock{}
+	g := pendingRig(t, clk)
+	e := g.e
+	e.alerts.st = e.st
+	g.h.answer(g.c.id, &masterSnap)
+	startRound(e)
+	note := "Akun MySQL agent di server ini (dbpanel_admin@localhost) kurang hak. " + strings.Repeat("x", 500) + " AKHIR-CARA."
+	g.m.fail("mysql.quarantine", "berkas replika belum terbaca")
+	g.m.attach()
+	e.r.OnOnline(g.m.id)
+	sent := func(n int) {
+		t.Helper()
+		e.waitFor("refusal recorded", func() bool {
+			d, ok := e.r.retryOf(g.m.id)
+			return g.m.count("mysql.quarantine") == n && ok && !d.inflight
+		})
+	}
+	sent(1)
+	if _, err := e.st.GetOpenAlert(monitor.KindQuarantineGrants, g.m.id); err == nil {
+		t.Fatal("alert for a failure that is not the account's")
+	}
+	g.m.on("mysql.quarantine", func(json.RawMessage) (any, error) {
+		return nil, accountFailure{errors.New("Error 1227 (42000): Access denied"), note}
+	})
+	var first int64
+	for n := 2; n <= 4; n++ {
+		clk.advance(quarantineRetryMax)
+		sent(n)
+		a, err := e.st.GetOpenAlert(monitor.KindQuarantineGrants, g.m.id)
+		if err != nil || !strings.Contains(a.Message, "AKHIR-CARA.") || !strings.Contains(a.Message, "Segarkan") {
+			t.Fatalf("after send %d: alert %q, %v", n, a.Message, err)
+		}
+		if first == 0 {
+			first = a.ID
+		} else if a.ID != first {
+			t.Fatalf("a second alert %d after %d", a.ID, first)
+		}
+	}
+	g.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, StartLocked: true})
+	clk.advance(quarantineRetryMax)
+	e.waitFor("quarantine delivered", func() bool { return !g.pending() })
+	if _, err := e.st.GetOpenAlert(monitor.KindQuarantineGrants, g.m.id); err == nil {
+		t.Fatal("alert still open after a good send")
+	}
+
+	// The button, on the delivered quarantine.
+	g.m.on("mysql.quarantine", func(json.RawMessage) (any, error) {
+		return nil, accountFailure{errors.New("Error 1227 (42000): Access denied"), note}
+	})
+	if _, err := e.r.RequarantineOldMaster(context.Background(), g.m.id); err == nil {
+		t.Fatal("button: want the failure")
+	}
+	if _, err := e.st.GetOpenAlert(monitor.KindQuarantineGrants, g.m.id); err != nil {
+		t.Fatalf("button: no alert: %v", err)
+	}
+}
+
+// accountFailure is an agent's failure that carries its account note.
+type accountFailure struct {
+	error
+	note string
+}
+
+func (f accountFailure) AccountNote() string { return f.note }

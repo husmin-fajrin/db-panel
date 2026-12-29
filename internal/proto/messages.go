@@ -44,6 +44,10 @@ type Error struct {
 	// message is cut and censored on its way to a job, so the absence of
 	// words in it proves neither. Set for mysql.tlsInstall.
 	Unchanged bool `json:"unchanged,omitempty"`
+	// AccountNote is set when the command failed for the agent's MySQL
+	// account: what it lacks or why it cannot log in, and the remedy. Also
+	// at the end of Message.
+	AccountNote string `json:"account_note,omitempty"`
 }
 
 // Error returns the user-facing message, so a *Error can be returned and

@@ -77,9 +77,13 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		}
 		res, err := d.lockedQuarantine(ctx, h, p)
 		if err != nil {
-			// The outcome stands; the failure also says what the stored
-			// account lacks (R-137).
-			return nil, noted(err, d.refusalGrantsNote(ctx, h, p.NewMaster))
+			// The outcome stands. Only a failure of the agent's account
+			// gets a remedy; a refusal for safety stays as it is (R-137).
+			var account *accountFailure
+			if errors.As(err, &account) {
+				return nil, noted(err, d.refusalGrantsNote(ctx, h, account))
+			}
+			return nil, err
 		}
 		// After the quarantine and outside promoteMu: the check only adds a
 		// report (R-137).
@@ -250,10 +254,10 @@ func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up
 	// the lock stale. settleRebuilt, PromoteToMaster and unlock-master
 	// (after asking) remove it.
 	if up {
-		db, err := openAdmin(ctx, h)
+		db, err := openForQuarantine(ctx, h)
 		if err == nil {
 			defer db.Close()
-			err = d.persistReadOnlyBounded(ctx, db)
+			err = accountError(d.persistReadOnlyBounded(ctx, db))
 		}
 		if err != nil {
 			d.lockStart(ctx, h)
@@ -480,7 +484,7 @@ func lockWaitEnded(err error) bool {
 
 // localServerUUID is this server's @@global.server_uuid.
 func localServerUUID(ctx context.Context, h Host) (string, error) {
-	db, err := openAdmin(ctx, h)
+	db, err := openForQuarantine(ctx, h)
 	if err != nil {
 		return "", err
 	}

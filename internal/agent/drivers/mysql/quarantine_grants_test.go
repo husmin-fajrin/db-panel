@@ -68,20 +68,34 @@ func TestQuarantineReportsWeakAccount(t *testing.T) {
 		}
 	}
 	wantQuarantined(t, r.db, r.dir, guardCandidateKey)
+
+	// Without SELECT the writes holding the lock up are not found.
+	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF",
+		"REVOKE SELECT ON *.* FROM 'lemah'@'localhost'")
+	res := decode[proto.QuarantineResult](t, r.quarantine(quarantineParams))
+	if !res.Applied || !strings.Contains(res.GrantsNote, "SELECT") || !strings.Contains(res.GrantsNote, "kurang hak") {
+		t.Errorf("without SELECT: %+v", res)
+	}
 }
 
+// noRemedyWords are never said about a failed quarantine: the remedy fixes
+// the account only.
+var noRemedyWords = []string{"super_read_only", "set-role", "set-source"}
+
 // TestQuarantineRefusedSaysWeakAccount (R-137): an account that cannot set
-// read-only makes the quarantine fail as before, and the failure names what
-// is missing with a remedy that works in that state, for a server still
-// pinned master and for one pinned quarantined.
+// read-only, or whose login MySQL refuses, makes the quarantine fail as
+// before, and the failure names a remedy of the account that works in that
+// state, for a server still pinned master and for one pinned quarantined.
 func TestQuarantineRefusedSaysWeakAccount(t *testing.T) {
 	r := newQuarantineRig(t)
 	var version string
 	if err := r.db.QueryRow("SELECT @@version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	execAll(t, r.db, "CREATE USER 'lemah'@'localhost' IDENTIFIED BY 'Lemah-12345'")
+	execAll(t, r.db, "CREATE USER 'lemah'@'localhost' IDENTIFIED BY 'Lemah-12345'",
+		"CREATE USER 'pengganti'@'localhost' IDENTIFIED BY 'Lemah-12345'")
 	execAll(t, r.db, mysql.PanelMasterGrants("lemah@localhost", version)...)
+	execAll(t, r.db, mysql.PanelMasterGrants("pengganti@localhost", version)...)
 	const revoke = "REVOKE SYSTEM_VARIABLES_ADMIN ON *.* FROM 'lemah'@'localhost'"
 	const grant = "GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'lemah'@'localhost'"
 	execAll(t, r.db, revoke)
@@ -89,55 +103,59 @@ func TestQuarantineRefusedSaysWeakAccount(t *testing.T) {
 	r.seenHosts("10.9.9.9")
 	r.promoted()
 
-	refused := func(what string, p *pinRig, want, not []string) {
+	refused := func(what string, p *pinRig, code string, want, not []string) {
 		t.Helper()
 		resp := p.dispatch("mysql.quarantine", quarantineParams)
 		if resp.OK || resp.Error == nil {
 			t.Fatalf("%s: %+v, want the quarantine to fail", what, resp)
 		}
-		if resp.Error.Code != proto.CodeInternal {
+		if resp.Error.Code != code {
 			t.Errorf("%s: code %q", what, resp.Error.Code)
 		}
-		for _, w := range append([]string{"1227", "(lemah@localhost) kurang hak", "SYSTEM_VARIABLES_ADMIN"}, want...) {
+		for _, w := range want {
 			if !strings.Contains(resp.Error.Message, w) {
 				t.Errorf("%s: message lacks %q: %q", what, w, resp.Error.Message)
 			}
 		}
-		for _, n := range not {
+		for _, n := range append(not, noRemedyWords...) {
 			if strings.Contains(resp.Error.Message, n) {
 				t.Errorf("%s: message says %q: %q", what, n, resp.Error.Message)
 			}
+		}
+		// The same report, apart from the message, for the panel's alert.
+		if note := resp.Error.AccountNote; note == "" || !strings.HasSuffix(resp.Error.Message, note) {
+			t.Errorf("%s: account note %q of %q", what, note, resp.Error.Message)
 		}
 	}
 	rig := func(role, source string) (*pinRig, string) {
 		dir := pinDir(t, role, source)
 		p := newPinRig(t, r.inst.HostWith(creds), dir)
 		p.d.SeenPath = r.seen
+		p.d.Creds = creds
 		return p, dir
 	}
-	byRoot := []string{"SET SESSION sql_log_bin = 0; " + grant}
+	weak := []string{"1227", "(lemah@localhost) kurang hak", "SYSTEM_VARIABLES_ADMIN", "tekan lagi tombol yang sama"}
+	byRoot := append([]string{"SET SESSION sql_log_bin = 0; " + grant}, weak...)
 	byCLI := "sudo dbpanel agent grant-admin"
 
 	// Pinned master, writable: only root MySQL can grant.
 	m, mdir := rig("master", "")
-	refused("master, writable", m, byRoot, []string{byCLI, "set-role"})
+	refused("master, writable", m, proto.CodeInternal, byRoot, []string{byCLI})
 	if role := pinFile(t, mdir, mysql.RoleFile); role != "master" {
 		t.Errorf("role %q after the failure", role)
 	}
 	if sro, ro := readOnly(t, r.db); sro || ro {
 		t.Errorf("flags after the failure: %v %v", sro, ro)
 	}
-
 	// Pinned quarantined while writable: grant-admin would refuse it.
 	q, _ := rig("quarantined", guardCandidateKey)
-	refused("quarantined, writable", q, byRoot, []string{byCLI})
-
+	refused("quarantined, writable", q, proto.CodeInternal, byRoot, []string{byCLI})
 	// Both flags on: MySQL refuses a plain GRANT.
 	execAll(t, r.db, "SET GLOBAL super_read_only = ON")
-	refused("quarantined, locked", q, []string{byCLI}, []string{"sql_log_bin", "set-role"})
+	refused("quarantined, locked", q, proto.CodeInternal, append([]string{byCLI}, weak...), []string{"sql_log_bin"})
 	m, _ = rig("master", "")
-	refused("master, locked", m, []string{"sudo dbpanel agent set-role quarantined",
-		"sudo dbpanel agent set-source " + guardCandidateKey, byCLI}, []string{"sql_log_bin"})
+	refused("master, locked", m, proto.CodeInternal,
+		append([]string{"MySQL menolak GRANT", "tidak menerima tulisan aplikasi", grant}, weak...), []string{byCLI})
 
 	// The printed remedy of the writable master is enough.
 	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", grant)
@@ -148,21 +166,65 @@ func TestQuarantineRefusedSaysWeakAccount(t *testing.T) {
 	}
 	wantQuarantined(t, r.db, mdir, guardCandidateKey)
 
-	// A stored login MySQL refuses, on the path of a failed quarantine.
-	restore := mysql.SetQuarantineGrants(func(context.Context, mysql.Host) (string, []string, error) {
-		return "", nil, mysql.NewStoredRefused("login ditolak (uji)")
-	}, 2*time.Second)
-	defer restore()
-	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
-	execAll(t, r.db, revoke)
+	// A stored login MySQL refuses (1045).
+	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF",
+		"ALTER USER 'lemah'@'localhost' IDENTIFIED BY 'Lain-12345'")
+	login := []string{"1045", "menolak login", "tekan lagi tombol yang sama"}
+	byConnect := append([]string{"Hubungkan MySQL"}, login...)
 	m, _ = rig("master", "")
-	resp := m.dispatch("mysql.quarantine", quarantineParams)
-	for _, w := range []string{"login ditolak (uji)", "SET PERSIST super_read_only = ON",
-		"sudo dbpanel agent set-role quarantined", "sudo dbpanel agent reset-admin"} {
-		if resp.Error == nil || !strings.Contains(resp.Error.Message, w) {
-			t.Errorf("refused login: message lacks %q: %+v", w, resp.Error)
+	refused("refused login, master", m, proto.CodeBadParams, byConnect, []string{"reset-admin", "grant-admin"})
+	q, _ = rig("quarantined", guardCandidateKey)
+	refused("refused login, quarantined", q, proto.CodeBadParams,
+		append([]string{"sudo dbpanel agent reset-admin"}, byConnect...), []string{"grant-admin"})
+
+	// Connecting an account that works is enough.
+	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	m, mdir = rig("master", "")
+	if resp := m.dispatch("mysql.connect", proto.ConnectParams{User: "pengganti", Password: "Lemah-12345", Host: "localhost", Port: r.inst.Port}); !resp.OK {
+		t.Fatalf("connect: %+v", resp.Error)
+	}
+	res = decode[proto.QuarantineResult](t, m.dispatch("mysql.quarantine", quarantineParams))
+	if !res.Applied {
+		t.Errorf("after connecting: %+v", res)
+	}
+	wantQuarantined(t, r.db, mdir, guardCandidateKey)
+}
+
+// TestQuarantineRemedyOnlyForAccountFailures (R-137): a quarantine refused
+// for safety, or failed by a login error that is not a refusal of the
+// account, keeps its text and gets no remedy.
+func TestQuarantineRemedyOnlyForAccountFailures(t *testing.T) {
+	r := newQuarantineRig(t)
+	execAll(t, r.db, "CREATE USER 'lemah'@'localhost' IDENTIFIED BY 'Lemah-12345'",
+		"GRANT SELECT ON *.* TO 'lemah'@'localhost'")
+	good := storedCreds(t, r.inst, "lemah")
+	wrong := storedCreds(t, r.inst, "tidak-ada")
+	r.seenHosts("10.9.9.9")
+	writeRelease(t, r.dir, "8-2000", time.Now())
+	held := quarantineParams
+	held.PromotionID, held.HoldReleaseSec = "8-2000", 600
+
+	plain := func(what string, creds mysql.CredentialStore, p proto.QuarantineParams, want string) {
+		t.Helper()
+		r.d.Host = r.inst.HostWith(creds)
+		resp := r.quarantine(p)
+		if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, want) {
+			t.Fatalf("%s: %+v, want %q", what, resp, want)
+		}
+		if resp.Error.AccountNote != "" || strings.Contains(resp.Error.Message, "Akun MySQL") ||
+			strings.Contains(resp.Error.Message, "admin yang tersimpan") {
+			t.Errorf("%s: carries a remedy: %q", what, resp.Error.Message)
 		}
 	}
+	for name, creds := range map[string]mysql.CredentialStore{"weak": good, "refused login": wrong} {
+		r.promoted()
+		plain("root reopened it, "+name, creds, held, "bukan atas tombol operator")
+		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+		plain("not promoted, "+name, creds, quarantineParams, "belum dipromosikan")
+	}
+	r.promoted()
+	execAll(t, r.db, "ALTER USER 'lemah'@'localhost' ACCOUNT LOCK")
+	plain("a locked account, not a refused password", good, quarantineParams, "3118")
 }
 
 // TestQuarantineGrantsUnreadNeverDelays (R-137): grants that cannot be

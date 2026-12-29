@@ -587,6 +587,8 @@ func (r *Runner) requarantine(ctx context.Context, serverID int64, prom store.Pr
 	}
 	if err == nil {
 		r.tellGrants(serverID, res.GrantsNote)
+	} else {
+		r.tellGrantsFailed(serverID, err)
 	}
 	return res, err
 }

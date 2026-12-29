@@ -1,8 +1,28 @@
 package orchestrator
 
+import (
+	"errors"
+
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
 // textGrantsAlertTail is P920, after the agent's words in quarantine_grants.
-const textGrantsAlertTail = "Sesudah haknya dilengkapi, klik " + refreshButton + " di kartu MySQL halaman server itu; " +
+const textGrantsAlertTail = "Sesudah akunnya dibetulkan, klik " + refreshButton + " di kartu MySQL halaman server itu; " +
 	"peringatan ini tertutup bila panel tidak lagi melihat hak yang kurang."
+
+// maxGrantsAlert bounds the agent's words in the alert: its remedy is at
+// their end and is never to be cut.
+const maxGrantsAlert = 2048
+
+// tellGrantsFailed raises quarantine_grants for a send that failed for the
+// agent's account (proto.Error.AccountNote); any other failure says nothing
+// about the account and leaves the alert as it is.
+func (r *Runner) tellGrantsFailed(serverID int64, err error) {
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe.AccountNote != "" {
+		r.tellGrants(serverID, pe.AccountNote)
+	}
+}
 
 // tellGrants puts what serverID's agent said about its account's grants
 // before the operator as the quarantine_grants alert, since a send without a
@@ -14,7 +34,7 @@ func (r *Runner) tellGrants(serverID int64, note string) {
 	}
 	msg := ""
 	if note != "" {
-		msg = AgentQuoteN(r.nameOf(serverID), note, maxLogLine) + " " + textGrantsAlertTail
+		msg = AgentQuoteN(r.nameOf(serverID), note, maxGrantsAlert) + " " + textGrantsAlertTail
 	}
 	alerts.QuarantineGrants(serverID, msg)
 }

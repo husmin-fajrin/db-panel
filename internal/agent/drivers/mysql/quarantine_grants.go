@@ -5,14 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	drv "github.com/go-sql-driver/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
-	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // grantsCheckWait bounds the grants read of mysql.quarantine, so that it
@@ -37,42 +35,73 @@ const (
 	// what is missing, then the remedy.
 	textRefusedWeak = "Akun MySQL agent di server ini (%s) kurang hak yang dipakai untuk memasang dan menjaga " +
 		"karantina: %s. %s"
-	// textRefusedUnread is P912: the cause, then the remedy.
-	textRefusedUnread = "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (%v). %s"
+	// textRefusedLogin is P912: the refusal, then the remedy.
+	textRefusedLogin = "MySQL menolak login akun admin yang tersimpan di agent server ini (%v). %s"
+	// textRefusedUnread is P919, after a privilege error: the cause.
+	textRefusedUnread = "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (%v), jadi belum diketahui " +
+		"apa yang kurang."
 	// textRemedyGrantAdmin is P913: a server pinned quarantined with both
 	// flags on.
-	textRemedyGrantAdmin = "Jalankan di server ini: sudo dbpanel agent grant-admin, lalu pasang karantina lagi."
-	// textRemedyRootGrant is P914: super_read_only off; the statements.
-	textRemedyRootGrant = "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; %s; lalu pasang " +
-		"karantina lagi."
-	// textRemedyPinFirst is P915: super_read_only on, not pinned
-	// quarantined; the new master's address.
-	textRemedyPinFirst = "super_read_only server ini ON, jadi MySQL menolak GRANT, dan grant-admin hanya bekerja di " +
-		"server yang dipin dikarantina. Jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu sudo " +
-		"dbpanel agent set-source %s, lalu sudo dbpanel agent grant-admin, lalu pasang karantina lagi."
-	// textRemedyReset is P916: a refused login, pinned quarantined with
-	// both flags on.
-	textRemedyReset = "Jalankan di server ini: sudo dbpanel agent reset-admin, lalu pasang karantina lagi."
-	// textRemedyLockReset is P917: a refused login otherwise; the steps
-	// that pin the server, "" when it is.
-	textRemedyLockReset = "Sebagai root MySQL di server ini jalankan SET PERSIST super_read_only = ON; lalu di server " +
-		"ini: %ssudo dbpanel agent reset-admin, lalu pasang karantina lagi."
-	// textRemedyPinSteps is P918, inside P917: the new master's address.
-	textRemedyPinSteps = "sudo dbpanel agent set-role quarantined, lalu sudo dbpanel agent set-source %s, lalu "
-	// textRemedyUnknown is P919: the flags cannot be read.
-	textRemedyUnknown = "Sesudah MySQL server ini bisa dibaca, pasang karantina lagi; bila haknya masih kurang, " +
-		"pesannya menyebut cara memberinya."
+	textRemedyGrantAdmin = "Jalankan di server ini: sudo dbpanel agent grant-admin."
+	// textRemedyRootGrant is P914: MySQL takes a GRANT; the statements.
+	textRemedyRootGrant = "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; %s."
+	// textRemedyLocked is P915: both flags on and not pinned quarantined;
+	// the statements.
+	textRemedyLocked = "Server ini masih terkunci baca-saja penuh, jadi MySQL menolak GRANT dan grant-admin belum " +
+		"bisa dipakai; selama itu server ini tidak menerima tulisan aplikasi. Begitu kuncinya tidak terpasang lagi, " +
+		"sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; %s."
+	// textRemedyReset is P916: a refused login, after P917 on a server
+	// pinned quarantined.
+	textRemedyReset = " Atau jalankan di server ini: sudo dbpanel agent reset-admin (ia menolak bila server ini " +
+		"belum terkunci baca-saja; pakai cara di atas)."
+	// textRemedyConnect is P917: a refused login. Connecting from the panel
+	// works whatever the server's state, which a refused login hides.
+	textRemedyConnect = "Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin MySQL " +
+		"yang bisa masuk, lalu tekan Hubungkan MySQL."
+	// textRemedyAgain is P918, after every remedy.
+	textRemedyAgain = " Sesudah itu tekan lagi tombol yang sama di panel, atau jalankan lagi perintah yang sama " +
+		"(karantina yang masih tertunda juga dikirim lagi sendiri oleh panel)."
 )
 
 // guardGrants are the privileges putting and keeping a quarantine uses: SET
-// PERSIST of both flags, ending the writes that hold them up, and seeing
-// those. All are among the panel's master grants.
-var guardGrants = grantSet{static: []string{"PROCESS"}, dynamic: []string{"SYSTEM_VARIABLES_ADMIN", "CONNECTION_ADMIN"}}
+// PERSIST of both flags, ending the writes that hold them up, and finding
+// those (PROCESS, and SELECT for performance_schema). All are among the
+// panel's master grants.
+var guardGrants = grantSet{static: []string{"PROCESS", "SELECT"},
+	dynamic: []string{"SYSTEM_VARIABLES_ADMIN", "CONNECTION_ADMIN"}}
 
-// storedRefused is a stored login MySQL refused.
-type storedRefused struct{ msg string }
+// accountFailure is a quarantine that failed for the agent's own MySQL
+// account: its login refused, or a statement refused for lack of privilege.
+type accountFailure struct {
+	error
+	refused bool
+}
 
-func (e *storedRefused) Error() string { return e.msg }
+func (e *accountFailure) Unwrap() error { return e.error }
+
+// accountError marks err when MySQL's error number says the account lacks a
+// privilege (1227 need privilege, 1142 table, 1044 database).
+func accountError(err error) error {
+	var me *drv.MySQLError
+	if errors.As(err, &me) && (me.Number == 1227 || me.Number == 1142 || me.Number == 1044) {
+		return &accountFailure{error: err}
+	}
+	return err
+}
+
+// openForQuarantine is openAdmin that marks a stored login MySQL refuses
+// (1045, 1698). No other login error is the account's: a server too busy or
+// a network fault passes by itself.
+func openForQuarantine(ctx context.Context, h Host) (*sql.DB, error) {
+	db, err := h.Open(ctx)
+	var le *LoginError
+	refused := errors.As(err, &le) && LoginRefused(le.Err)
+	db, err = adminOpened(db, err)
+	if refused {
+		err = &accountFailure{error: err, refused: true}
+	}
+	return db, err
+}
 
 // readGrants is readStoredMissing bounded by grantsCheckWait.
 func readGrants(ctx context.Context, h Host) (account string, missing []string, err error) {
@@ -113,54 +142,60 @@ func quarantineGrantsNote(ctx context.Context, h Host) string {
 	return ""
 }
 
-// refusalGrantsNote is the same report for a quarantine that failed, with
-// the remedy that works on the server as it is now.
-func (d *Driver) refusalGrantsNote(ctx context.Context, h Host, nm proto.PeerCred) string {
-	account, missing, err := readGrants(ctx, h)
-	if err == nil && len(missing) == 0 {
-		return ""
+// refusalGrantsNote is the report of a quarantine that failed for the
+// account, with the remedy of the account that works on the server as it
+// is. No remedy locks the server or touches its pins.
+func (d *Driver) refusalGrantsNote(ctx context.Context, h Host, failure *accountFailure) string {
+	var account string
+	var missing []string
+	if !failure.refused {
+		var err error
+		account, missing, err = readGrants(ctx, h)
+		switch {
+		case err != nil:
+			return fmt.Sprintf(textRefusedUnread, err)
+		case len(missing) == 0:
+			return ""
+		}
 	}
 	pinned := false
 	if d.pins != nil {
-		role, rerr := d.pins.roleErr()
-		pinned = rerr == nil && role == roleQuarantined
+		role, err := d.pins.roleErr()
+		pinned = err == nil && role == roleQuarantined
 	}
-	var ro, sro, read bool
-	fctx, cancel := context.WithTimeout(ctx, grantsCheckWait)
-	defer cancel()
-	if db, oerr := h.Open(fctx); oerr == nil {
-		read = db.QueryRowContext(fctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro) == nil
-		db.Close()
-	}
-	locked := read && NoWrites(ro, sro)
-	addr := net.JoinHostPort(nm.Host, strconv.Itoa(nm.Port))
-	var refused *storedRefused
-	switch {
-	case errors.As(err, &refused):
-		remedy := textRemedyReset
-		if !pinned || !locked {
-			steps := ""
-			if !pinned {
-				steps = fmt.Sprintf(textRemedyPinSteps, addr)
-			}
-			remedy = fmt.Sprintf(textRemedyLockReset, steps)
+	if failure.refused {
+		remedy := textRemedyConnect
+		if pinned {
+			remedy += textRemedyReset
 		}
-		return fmt.Sprintf(textRefusedUnread, err, remedy)
-	case err != nil:
-		return fmt.Sprintf(textRefusedUnread, err, textRemedyUnknown)
+		return fmt.Sprintf(textRefusedLogin, failure.error, remedy) + textRemedyAgain
 	}
+	locked := readsLocked(ctx, h)
 	var remedy string
 	switch {
-	case !read:
-		remedy = textRemedyUnknown
 	case pinned && locked:
 		remedy = textRemedyGrantAdmin
-	case !sro:
-		remedy = fmt.Sprintf(textRemedyRootGrant, strings.Join(missing, "; "))
+	case locked:
+		remedy = fmt.Sprintf(textRemedyLocked, strings.Join(missing, "; "))
 	default:
-		remedy = fmt.Sprintf(textRemedyPinFirst, addr)
+		remedy = fmt.Sprintf(textRemedyRootGrant, strings.Join(missing, "; "))
 	}
-	return fmt.Sprintf(textRefusedWeak, account, missingNames(missing), remedy)
+	return fmt.Sprintf(textRefusedWeak, account, missingNames(missing), remedy) + textRemedyAgain
+}
+
+// readsLocked reports whether h's MySQL is read to be read-only for every
+// account; a read that fails says no.
+func readsLocked(ctx context.Context, h Host) bool {
+	ctx, cancel := context.WithTimeout(ctx, grantsCheckWait)
+	defer cancel()
+	db, err := h.Open(ctx)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var ro, sro bool
+	err = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+	return err == nil && NoWrites(ro, sro)
 }
 
 // noted is err with note after its message, for the panel: the same kind of
@@ -172,19 +207,22 @@ func noted(err error, note string) error {
 	msg := strings.TrimSuffix(err.Error(), ".") + ". " + note
 	var lae *commands.LocalActionError
 	if errors.As(err, &lae) {
-		return &notedError{msg, []error{&commands.LocalActionError{Msg: msg}, err}}
+		return &notedError{msg, note, []error{&commands.LocalActionError{Msg: msg}, err}}
 	}
 	var pe *commands.ParamError
 	if errors.As(err, &pe) {
-		return &notedError{msg, []error{&commands.ParamError{Msg: msg}, err}}
+		return &notedError{msg, note, []error{&commands.ParamError{Msg: msg}, err}}
 	}
-	return &notedError{msg, []error{err}}
+	return &notedError{msg, note, []error{err}}
 }
 
 type notedError struct {
-	msg   string
-	chain []error
+	msg, note string
+	chain     []error
 }
+
+// AccountNote is the note by itself (proto.Error.AccountNote).
+func (e *notedError) AccountNote() string { return e.note }
 
 func (e *notedError) Error() string   { return e.msg }
 func (e *notedError) Unwrap() []error { return e.chain }
@@ -221,9 +259,6 @@ func storedMissingGrants(ctx context.Context, h Host) (string, []string, error) 
 	}
 	db, err := openWith(ctx, h.Layout(), p)
 	if err != nil {
-		if serverRefusedLogin(err) {
-			return "", nil, &storedRefused{loginFailure(err)}
-		}
 		return "", nil, errors.New(loginFailure(err))
 	}
 	defer db.Close()

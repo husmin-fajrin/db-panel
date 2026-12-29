@@ -397,6 +397,11 @@ func (d *Driver) host() (Host, error) {
 // stored account, no account at all) turned into ParamErrors.
 func openAdmin(ctx context.Context, h Host) (*sql.DB, error) {
 	db, err := h.Open(ctx)
+	return adminOpened(db, err)
+}
+
+// adminOpened is openAdmin's answer for what Open returned.
+func adminOpened(db *sql.DB, err error) (*sql.DB, error) {
 	var le *LoginError
 	switch {
 	case errors.Is(err, errListenerRefused):

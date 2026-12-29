@@ -1918,7 +1918,7 @@ func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string, kee
 	if err != nil {
 		return lock, err
 	}
-	db, err := openAdmin(ctx, h)
+	db, err := openForQuarantine(ctx, h)
 	if err != nil {
 		return lock, err
 	}
@@ -1940,7 +1940,7 @@ func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string, kee
 		}
 	}
 	if err := d.persistReadOnlyBounded(ctx, db); err != nil {
-		return lock, err
+		return lock, accountError(err)
 	}
 	if err := d.setQuarantined(newSource, addr); err != nil {
 		return lock, fmt.Errorf("MySQL sudah read-only, tetapi pin quarantined gagal ditulis: %w", err)
