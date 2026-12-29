@@ -844,7 +844,7 @@ func p549(list, sessions string) string {
 		"Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila " +
 		"server yang memakainya bukan replika di panel, daftarkan lagi lewat Buat replika di halaman master ini (server " +
 		"yang belum ada di panel ditambahkan dulu lewat Tambah server): database di server itu dibuang sesudah Anda " +
-		"menyetujuinya, lalu disalin ulang dari master, jadi disknya harus punya ruang kosong untuk salinan baru. Bila " +
+		"menyetujuinya, lalu dari master disalin hanya database yang Anda pilih untuk replika itu, jadi disknya harus punya ruang kosong untuk salinan baru. Bila " +
 		"tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER " + list + ";"
 }
 

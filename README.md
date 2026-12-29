@@ -2647,7 +2647,7 @@ ini ringkasannya:
   server ini masih dipin karantina dan memuat catatan penahanan dari promote
   yang dibatalkan. Untuk memakainya lagi sebagai replika: "Buat replika"
   dari halaman master, dengan server ini sebagai tujuan; isinya dibuang lalu
-  disalin ulang dari master, dan disetujui di server ini dengan perintah
+  disalin ulang dari master (hanya database yang dipilih untuk replika ini), dan disetujui di server ini dengan perintah
   sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan
   karantina itu: sudo dbpanel agent set-role replica di server ini;
   sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan
@@ -2681,7 +2681,7 @@ ini ringkasannya:
   promote yang dibatalkan pada <waktu>, dan server ini tidak terdaftar
   sebagai replika di panel. Untuk memakainya lagi sebagai replika: "Buat
   replika" dari halaman master, dengan server ini sebagai tujuan; isinya
-  disalin ulang dari master. Bila agent menolak karena server ini dipin ke
+  disalin ulang dari master (hanya database yang dipilih untuk replika ini). Bila agent menolak karena server ini dipin ke
   master lain, jalankan dulu di server ini perintah set-source yang disebut
   penolakan itu, lalu ulangi. Bila master mati dan server ini harus menggantikannya: Promote darurat tidak bisa memilih server yang tidak terdaftar sebagai replika, jadi hubungi administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina master lama. Sesudah jalan itu jangan jalankan "Promote darurat" dari halaman master lama: panel tidak tahu server ini sudah menjadi master, jadi promote itu bisa menghasilkan master kedua yang ikut menerima tulisan. Untuk replika lain milik master lama panel tidak punya langkah di keadaan ini: hubungi administrator MySQL. Master lama jangan dipakai lagi sebagai master. Bila server master lama itu masih menyala, administrator itu menjalankan lebih dulu di server master lama, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined, dan baru sesudahnya di server ini perintah set-role master dan unlock-master di atas; bila urutannya dibalik dan MySQL di master lama menyala sendiri di antara dua langkah itu, dua server bisa ditulis sekaligus. Bila server master lama menyala tetapi perintah itu tidak bisa dijalankan di sana (jaringan terputus, server macet, atau agent-nya tidak menjawab): matikan server itu atau putuskan dari jaringan yang dipakai aplikasi, lalu ikuti kalimat berikut untuk server yang mati. Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan yang dipakai aplikasi, sebelum Anda siap menjalankan perintah karantina itu saat itu juga, karena MySQL-nya bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di master lama sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. Hanya bila perintah karantina itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start (dalam beberapa detik), MySQL itu baca-saja begitu hidup."
 
@@ -9057,7 +9057,7 @@ Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu 
 - "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat". Hasil di log audit pada baris "Akun replika dibuat". Akunnya mungkin ada di master; panel memperlakukannya seperti ada.
 - "agent tidak menyebut sebabnya (kode MySQL <nomor>)". Sebab di dalam pesan uji masuk.
 - "Akun replika yang sudah dilepas masih ada di master ini: <akun>. Panel terus mencoba menghapusnya. Sebab terakhir: <sebab>.". Catatan di halaman master. Bila belum ada sebab yang tercatat, sebabnya "agent master belum tersambung" (agent master tidak tersambung) atau "belum ada sebab kegagalan yang tercatat".
-- "Ada akun replikasi yang tidak dikenal panel di master ini: <akun> (<jumlah> sambungan aktif). Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila server yang memakainya bukan replika di panel, daftarkan lagi lewat Buat replika di halaman master ini (server yang belum ada di panel ditambahkan dulu lewat Tambah server): database di server itu dibuang sesudah Anda menyetujuinya, lalu disalin ulang dari master, jadi disknya harus punya ruang kosong untuk salinan baru. Bila tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER <akun>;". Catatan di halaman master.
+- "Ada akun replikasi yang tidak dikenal panel di master ini: <akun> (<jumlah> sambungan aktif). Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila server yang memakainya bukan replika di panel, daftarkan lagi lewat Buat replika di halaman master ini (server yang belum ada di panel ditambahkan dulu lewat Tambah server): database di server itu dibuang sesudah Anda menyetujuinya, lalu dari master disalin hanya database yang Anda pilih untuk replika itu, jadi disknya harus punya ruang kosong untuk salinan baru. Bila tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER <akun>;". Catatan di halaman master.
 
 Bentuk pendek sebabnya, di dalam pesan lain:
 
@@ -9727,7 +9727,7 @@ sudo dbpanel agent unlock-master
 
 Sesudah jalan root itu panel tidak tahu server itu sudah menjadi master dan tidak punya promosi yang bisa dikarantinakan; halaman replika itu tidak punya langkah untuk menyamakan topologinya atau untuk replika lain milik master lama, jadi hubungi administrator MySQL untuk itu. Jangan jalankan "Promote darurat" dari halaman master lama: panel tidak tahu server itu sudah menjadi master, jadi promote itu bisa menghasilkan master kedua yang ikut menerima tulisan.
 
-Bila server yang ditahan itu dipin karantina di servernya, halaman tidak menulis kalimat di atas, tetapi: "Promote ke server ini dibatalkan pada <waktu>, dan server ini sekarang dipin karantina di servernya. Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal"." Perintah untuk membatalkan karantina itu, di server itu:
+Bila server yang ditahan itu dipin karantina di servernya, halaman tidak menulis kalimat di atas, tetapi: "Promote ke server ini dibatalkan pada <waktu>, dan server ini sekarang dipin karantina di servernya. Untuk membuang isinya dan menyalinnya ulang dari master (hanya database yang dipilih untuk replika ini): "Resync ulang" di halaman ini, disetujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal"." Perintah untuk membatalkan karantina itu, di server itu:
 
 ```
 sudo dbpanel agent set-role replica
@@ -9744,7 +9744,7 @@ Promote terencana menolak replika yang ditahan sebagai kandidat dengan alasan: "
 Selain empat kalimat di atas, halaman menulis jalan keluar lain menurut
 keadaan barisnya. Bila barisnya **Gagal** atau **Perlu dibangun ulang**:
 "Jalan keluarnya: "Resync ulang", selagi master tersambung. Isi server ini
-disalin ulang dari master, lalu agent melepas penahanannya. Bila master memang
+disalin ulang dari master (hanya database yang dipilih untuk replika ini), lalu agent melepas penahanannya. Bila master memang
 mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server
 mana yang bisa dipromosikan." Bila barisnya **Perlu diarahkan ulang** (master
 topologi sudah berganti): "Master topologi ini sudah berganti. Jalan
@@ -9757,7 +9757,7 @@ Bila server itu tidak punya kanal replikasi dan masternya sudah berganti:
 replikasi. Jalan keluarnya tiga langkah: (1) "Lepas replika" di halaman ini;
 (2) di server ini jalankan sudo dbpanel agent set-source <host:port master
 baru>; (3) "Buat replika" dari halaman master baru dengan server ini sebagai
-tujuan; isinya disalin ulang dari master baru." Bila alamat master yang
+tujuan; isinya disalin ulang dari master baru (hanya database yang dipilih untuk replika ini)." Bila alamat master yang
 tersimpan di panel tidak berbentuk alamat yang sah, kalimatnya: "Master
 topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan
 keluarnya tiga langkah: (1) "Lepas replika" di halaman ini; (2) di server ini
@@ -9765,7 +9765,7 @@ jalankan sudo dbpanel agent set-source dengan alamat master baru (host:port);
 alamat yang tersimpan di panel tidak berbentuk alamat yang sah, jadi panel
 tidak menuliskannya di sini: baca alamatnya di halaman master baru dan
 perbaiki di sana bila salah; (3) "Buat replika" dari halaman master baru
-dengan server ini sebagai tujuan; isinya disalin ulang dari master baru."
+dengan server ini sebagai tujuan; isinya disalin ulang dari master baru (hanya database yang dipilih untuk replika ini)."
 Kedua bentuk itu disusul kalimat ini, yang hanya berlaku bila agent menolak:
 "Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang menyebut sudo
 dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote

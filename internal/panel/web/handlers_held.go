@@ -61,14 +61,15 @@ const textHeldExitNoChannel = "Pengaturan replikasi server ini sudah tidak ada. 
 // quarantined pin; the status is the one the report would have without the
 // hold, and no P134 sentence is shown.
 const textHeldQuarantined = "Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. " +
-	"Untuk membuang isinya dan menyalinnya ulang dari master: \"Resync ulang\" di halaman ini, disetujui di server ini " +
+	"Untuk membuang isinya dan menyalinnya ulang dari master (hanya database yang dipilih untuk replika ini): \"Resync ulang\" di halaman ini, disetujui di server ini " +
 	"dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak \"Resync ulang\" karena " +
 	"pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: " +
 	"sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali \"Ditahan sesudah promote batal\"."
 
 // P234 (not in the design; review I1): the way out on a row that is failed
 // or needs_rebuild, where Start replika is not offered.
-const textHeldExitResync = "Jalan keluarnya: \"Resync ulang\", selagi master tersambung. Isi server ini disalin ulang dari master, " +
+const textHeldExitResync = "Jalan keluarnya: \"Resync ulang\", selagi master tersambung. Isi server ini disalin ulang dari master " +
+	"(hanya database yang dipilih untuk replika ini), " +
 	"lalu agent melepas penahanannya. Bila master memang mati: buka Promote darurat dari halaman master; halaman itu " +
 	"menunjukkan server mana yang bisa dipromosikan."
 
@@ -84,7 +85,7 @@ const textHeldExitRepoint = "Master topologi ini sudah berganti. Jalan keluarnya
 const textHeldExitRepointNoChannel = "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. " +
 	"Jalan keluarnya tiga langkah: (1) \"Lepas replika\" di halaman ini; (2) di server ini jalankan sudo dbpanel agent " +
 	"set-source %s; (3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin " +
-	"ulang dari master baru."
+	"ulang dari master baru (hanya database yang dipilih untuk replika ini)."
 
 // P242 (Task D6, carried item 1): follows P241 and P243. The panel cannot read
 // whether the agent holds a promote record (the report carries HeldSince only),
@@ -105,7 +106,7 @@ const textHeldExitRepointNoChannelNoAddr = "Master topologi ini sudah berganti d
 	"Jalan keluarnya tiga langkah: (1) \"Lepas replika\" di halaman ini; (2) di server ini jalankan sudo dbpanel agent " +
 	"set-source dengan alamat master baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, " +
 	"jadi panel tidak menuliskannya di sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; " +
-	"(3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru."
+	"(3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru (hanya database yang dipilih untuk replika ini)."
 
 // P236 (not in the design; review I1): P188 on a row the page offers no
 // Resync ulang.
@@ -117,7 +118,8 @@ const textHeldQuarantinedNoResync = "Promote ke server ini dibatalkan pada %s, d
 // holds that has no replica row.
 const textHeldNoRow = "Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak " +
 	"terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: \"Buat replika\" dari " +
-	"halaman master, dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila agent " +
+	"halaman master, dengan server ini sebagai tujuan; isinya disalin ulang dari master " +
+	"(hanya database yang dipilih untuk replika ini). Bila agent " +
 	"menolak karena server ini dipin ke master lain, jalankan dulu di server ini perintah set-source yang " +
 	"disebut penolakan itu, lalu ulangi. Bila master mati dan server ini harus menggantikannya: Promote " +
 	"darurat tidak bisa memilih server yang tidak terdaftar sebagai replika, jadi hubungi administrator " +
@@ -158,7 +160,8 @@ const (
 	noticeDetachedHeldQuarantined = "dilepas-karantina"
 	msgDetachedHeldQuarantined    = "Replika dilepas. Di servernya, server ini masih dipin karantina dan memuat catatan penahanan dari promote " +
 		"yang dibatalkan. Untuk memakainya lagi sebagai replika: \"Buat replika\" dari halaman master, dengan server ini " +
-		"sebagai tujuan; isinya dibuang lalu disalin ulang dari master, dan disetujui di server ini dengan perintah sudo " +
+		"sebagai tujuan; isinya dibuang lalu disalin ulang dari master " +
+		"(hanya database yang dipilih untuk replika ini), dan disetujui di server ini dengan perintah sudo " +
 		"dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica " +
 		"di server ini; sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan jalan keluarnya."
 )

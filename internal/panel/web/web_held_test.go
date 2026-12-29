@@ -51,7 +51,7 @@ const (
 		"perintah karantina itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start " +
 		"(dalam beberapa detik), MySQL itu baca-saja begitu hidup."
 	wantP188 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. ` +
-		`Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini ` +
+		`Untuk membuang isinya dan menyalinnya ulang dari master (hanya database yang dipilih untuk replika ini): "Resync ulang" di halaman ini, disetujui di server ini ` +
 		`dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena ` +
 		`pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: ` +
 		`sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal".`

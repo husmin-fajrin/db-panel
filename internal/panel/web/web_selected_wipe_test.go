@@ -2,12 +2,15 @@ package web_test
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -123,6 +126,34 @@ func TestRebuildStartSaysOnlySelectedIsCopied(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, "Isi MySQL server ini dibuang dan diganti salinan database yang Anda pilih dari master baru, lalu")
 	wantNoBody(t, rec, "Isi MySQL server ini diganti salinan dari master baru")
+}
+
+// TestCreateReplicaStartSaysOnlySelectedIsCopied (E12b): the confirm text of
+// Buat replika holds with every database ticked and with a selection.
+func TestCreateReplicaStartSaysOnlySelectedIsCopied(t *testing.T) {
+	e, f, _ := newMySQLEnv(t)
+	c := e.cookie()
+	master := e.pairedOnline(t, "db-master")
+	e.pairedOnline(t, "db-calon")
+	e.makeMaster(t, master, shopDatabases...)
+	const confirm = `data-confirm-text="Buat replika dari master db-master: semua database lama di server tujuan dibuang; ` +
+		`dari master ini hanya database yang dipilih yang disalin (bila semua dicentang: semuanya)."`
+	check := func(rec *httptest.ResponseRecorder, ticked ...string) {
+		t.Helper()
+		wantBody(t, rec, confirm)
+		wantBody(t, rec, ticked...)
+		wantNoBody(t, rec, "diganti salinan dari master ini")
+	}
+	rec := e.do("GET", "/masters/1/replicas/new", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	check(rec, `name="databases" value="toko" checked`, `name="databases" value="gudang" checked`)
+	// The form shown again keeps the selection (no "Saya mengerti").
+	rec = e.do("POST", "/masters/1/replicas", withToken(t, e, url.Values{"target": {"2"}, "databases": {"toko"},
+		"shown_databases": {"2"}}, web.ActCreateReplica, "master", 1), c)
+	wantCode(t, rec, http.StatusBadRequest)
+	check(rec, `name="databases" value="toko" checked`)
+	wantNoBody(t, rec, `name="databases" value="gudang" checked`)
+	wantCalls(t, f)
 }
 
 // TestApproveWipeSelectedDatabases (E12b): the approval of the leftovers says

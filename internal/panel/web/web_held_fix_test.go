@@ -22,7 +22,7 @@ import (
 // and a Start replika the panel cannot give an account for is refused by the
 // panel (I2). The texts are written out here, word for word.
 const (
-	wantP234 = `Jalan keluarnya: "Resync ulang", selagi master tersambung. Isi server ini disalin ulang dari master, ` +
+	wantP234 = `Jalan keluarnya: "Resync ulang", selagi master tersambung. Isi server ini disalin ulang dari master (hanya database yang dipilih untuk replika ini), ` +
 		`lalu agent melepas penahanannya. Bila master memang mati: buka Promote darurat dari halaman master; halaman ` +
 		`itu menunjukkan server mana yang bisa dipromosikan.`
 	wantP235 = `Master topologi ini sudah berganti. Jalan keluarnya: "Arahkan sekarang", selagi master baru tersambung. ` +
@@ -30,7 +30,7 @@ const (
 		`atau "gagal" dan jalannya "Resync ulang".`
 	wantP241 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
 		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source %s; (3) "Buat replika" ` +
-		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
+		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru (hanya database yang dipilih untuk replika ini).`
 	// P242 (Task D6, carried item 1): follows P241 and P243 where the server
 	// may hold a promote record, which the panel cannot read.
 	wantP242 = `Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang ` +
@@ -46,13 +46,13 @@ const (
 		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source dengan alamat master ` +
 		`baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, jadi panel tidak menuliskannya di ` +
 		`sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; (3) "Buat replika" dari halaman master ` +
-		`baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
+		`baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru (hanya database yang dipilih untuk replika ini).`
 	wantP236 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. Untuk ` +
 		`membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali ` +
 		`"Ditahan sesudah promote batal" dan halaman ini menunjukkan jalan keluarnya.`
 	wantP237 = `Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak ` +
 		`terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: "Buat replika" dari ` +
-		`halaman master, dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila agent ` +
+		`halaman master, dengan server ini sebagai tujuan; isinya disalin ulang dari master (hanya database yang dipilih untuk replika ini). Bila agent ` +
 		`menolak karena server ini dipin ke master lain, jalankan dulu di server ini perintah set-source yang ` +
 		`disebut penolakan itu, lalu ulangi. Bila master mati dan server ini harus menggantikannya: Promote ` +
 		`darurat tidak bisa memilih server yang tidak terdaftar sebagai replika, jadi hubungi administrator ` +
@@ -415,7 +415,7 @@ func TestHeldRepointNoChannelP242InEveryCommandCell(t *testing.T) {
 // the notice says what the way out is.
 const wantP244 = `Replika dilepas. Di servernya, server ini masih dipin karantina dan memuat catatan penahanan dari promote ` +
 	`yang dibatalkan. Untuk memakainya lagi sebagai replika: "Buat replika" dari halaman master, dengan server ini ` +
-	`sebagai tujuan; isinya dibuang lalu disalin ulang dari master, dan disetujui di server ini dengan perintah sudo ` +
+	`sebagai tujuan; isinya dibuang lalu disalin ulang dari master (hanya database yang dipilih untuk replika ini), dan disetujui di server ini dengan perintah sudo ` +
 	`dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica ` +
 	`di server ini; sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan jalan keluarnya.`
 

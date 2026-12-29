@@ -1425,10 +1425,18 @@ func TestRetryAfterCopySaysNothingIsCopiedAgain(t *testing.T) {
 			rec := e.follow("/jobs/"+id+"?buka=ulangi", e.cookie())
 			wantCode(t, rec, http.StatusOK)
 			say, not := drops, kept
+			// The old master's leftovers were not checked: said until a copy began.
+			if !strings.Contains(c.state, `"copy_began"`) {
+				wantBody(t, rec, "Data tertinggal belum diperiksa")
+			}
 			if c.done {
 				say, not = kept, drops
 				wantBody(t, rec, "Bangun ulang sebelumnya sudah mulai menyalin data ke server ini")
-				wantNoBody(t, rec, "hanya di replika")
+				wantNoBody(t, rec, "hanya di replika", "Pekerjaan ini membuang data", "data di server itu dibuang lagi",
+					"DIBUANG dari", "ada di master, disalin ulang")
+			}
+			if !c.done {
+				wantNoBody(t, rec, "sudah dibuang dari")
 			}
 			wantBody(t, rec, append(say, `name="accept_connections"`, `name="wipe_list[]" value="simrs"`,
 				`name="wipe_only[]" value="lama_saja" class="checkbox checkbox-sm" required`)...)
