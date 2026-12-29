@@ -506,8 +506,11 @@ func (s *Store) SetCutoverPending(topologyID int64, pending bool) error {
 // address with cutover pending (recorded as set by by at at: the promote
 // job's "job:<id>"), the new master's replica row is deleted and
 // both roles change. Nothing changes when a server or the topology is
-// missing (ErrNotFound).
-func (s *Store) SwapMaster(topologyID, oldServerID, newServerID int64, newHost string, newPort int, by string, at time.Time) error {
+// missing (ErrNotFound). The old master's data record (MasterData) goes
+// with it and next, when given, becomes the new master's; a swap repeated
+// after the master already changed leaves the record alone.
+func (s *Store) SwapMaster(topologyID, oldServerID, newServerID int64, newHost string, newPort int, by string,
+	at time.Time, next ...*MasterData) error {
 	changedBy, changedAt := sourceChange(by, at)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -519,6 +522,11 @@ func (s *Store) SwapMaster(topologyID, oldServerID, newServerID int64, newHost s
 			return err
 		}
 	}
+	var previous int64
+	if err := tx.QueryRow(`SELECT master_server_id FROM topologies WHERE id = ?`, topologyID).Scan(&previous); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read topology: %w", err)
+	}
 	res, err := tx.Exec(`UPDATE topologies SET master_server_id = ?, source_host = ?, source_port = ?,
 		source_changed_by = ?, source_changed_at = ?, old_master_server_id = ?, cutover_pending = 1 WHERE id = ?`,
 		newServerID, newHost, newPort, changedBy, changedAt, oldServerID, topologyID)
@@ -529,6 +537,15 @@ func (s *Store) SwapMaster(topologyID, oldServerID, newServerID int64, newHost s
 		return fmt.Errorf("update topology: %w", err)
 	} else if n == 0 {
 		return ErrNotFound
+	}
+	if previous != newServerID {
+		var data *MasterData
+		if len(next) > 0 {
+			data = next[0]
+		}
+		if err := replaceMasterDataTx(tx, topologyID, newServerID, data); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM replicas WHERE server_id = ?`, newServerID); err != nil {
 		return fmt.Errorf("delete replica: %w", err)

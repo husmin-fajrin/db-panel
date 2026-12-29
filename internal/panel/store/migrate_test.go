@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 25 {
-		t.Fatalf("schema_migrations rows = %d, want 25", n)
+	if n != 26 {
+		t.Fatalf("schema_migrations rows = %d, want 26", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0025) and the schema is at version 25.
+// to 0026) and the schema is at version 26.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 25 {
-		t.Fatalf("schema version = %d, %v; want 25", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 26 {
+		t.Fatalf("schema version = %d, %v; want 26", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 25 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 26 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -588,4 +588,32 @@ func TestMigration0022(t *testing.T) {
 	if err != nil || srv.ReleaseDebt != "10.0.0.1:3306" || srv.ReleaseDebtMaster != 0 || srv.ReleaseDebtError != "" {
 		t.Fatalf("old server after 0022 = %+v, %v", srv, err)
 	}
+}
+
+// TestMigration0026AddsMasterData: an installation with a topology gets the
+// table empty, so its master's first report is the baseline.
+func TestMigration0026AddsMasterData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 25)
+	if _, err := db.Exec(`INSERT INTO servers (id, name, created_at, role) VALUES (1, 'm', '2026-11-28T09:00:00Z', 'master')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO topologies (id, master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
+		VALUES (1, 1, 'repl', x'01', '10.0.0.1', 3306, '2026-11-28T09:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.GetMasterData(1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetMasterData = %v, want ErrNotFound", err)
+	}
+	if err := s.BaselineMasterData(MasterData{TopologyID: 1, ServerID: 1, ServerUUID: uuidOld, Txn: 1,
+		RecordedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	mustMasterData(t, s, 1)
 }
