@@ -265,13 +265,8 @@ func (a *app) resyncReplica(w http.ResponseWriter, r *http.Request) {
 	p := orchestrator.ResyncParams{ServerID: srv.ID, ForceDump: r.PostFormValue("force_dump") != "",
 		WipeList: r.PostForm["wipe_list[]"], WipeOnly: r.PostForm["wipe_only[]"]}
 	detail := map[string]any{"force_dump": p.ForceDump, "wipe_list": p.WipeList, "wipe_only": p.WipeOnly}
-	// The dialog lists the replica's stored databases.
-	inv, err := a.inventory(srv.ID)
-	if err != nil {
-		a.internalError(w, "get inventory", err)
-		return
-	}
-	auditApprovedList(detail, len(inv.Databases), p.WipeList)
+	// The dialog posts one wipe_list[] per database it lists (R-125).
+	auditApprovedList(detail, len(p.WipeList), p.WipeList)
 	// The precondition gate, before the token.
 	topo, err := a.Store.GetTopology(rep.TopologyID)
 	if err != nil {

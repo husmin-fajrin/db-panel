@@ -41,6 +41,7 @@
 
 {{if .CanChange}}
 <form method="post" action="/replicas/{{.Server.ID}}/databases/add" id="tambah" class="card bg-base-100 mb-4">
+  <input type="hidden" name="shown_databases" value="{{len .Unfollowed}}">
   <div class="card-body gap-4 p-6">
     <h2>Tambah database</h2>
     {{if .Unfollowed}}
@@ -76,6 +77,7 @@
 
 <div x-data="removeDatabases" id="lepas" class="card bg-base-100 mb-4">
   <form method="post" action="/replicas/{{.Server.ID}}/databases/remove" id="form-lepas" x-ref="form" data-server-name="{{.Server.Name}}" class="card-body gap-4 p-6">
+    <input type="hidden" name="shown_databases" value="{{len .Followed}}">
     <h2>Lepas database</h2>
     {{if gt (len .Followed) 1}}
     <fieldset class="fieldset">

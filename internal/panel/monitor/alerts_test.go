@@ -2258,11 +2258,7 @@ func TestStartBlockedOpensAndStartCloses(t *testing.T) {
 		t.Fatal("blocked open for a server that is no longer quarantined")
 	}
 
-	// No file name: the text still reads. The server is quarantined again:
-	// an unassigned server's event is not taken (R-126).
-	if err := r.st.SetServerRole(mID, store.RoleQuarantined); err != nil {
-		t.Fatal(err)
-	}
+	// No file name: the text still reads.
 	r.m.HandleEvent(mID, proto.Event{Type: proto.EventQuarantineStartFailed, Payload: []byte(`{}`)})
 	if a := r.openAlert(mID, KindMasterStartBlocked); !strings.HasPrefix(a.Message, wantStartBlockedText+". Pastikan") {
 		t.Fatalf("message without a file = %q", a.Message)

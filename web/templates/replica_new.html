@@ -77,6 +77,7 @@
 
     <fieldset class="fieldset">
       <legend class="fieldset-legend">Database yang direplikasi</legend>
+      <input type="hidden" name="shown_databases" value="{{len .Databases}}">
       {{if .Databases}}
       {{range .Databases}}
       <label class="label">

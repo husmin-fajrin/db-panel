@@ -56,3 +56,20 @@ func TestDialogOpensOnSameOriginOnly(t *testing.T) {
 		}
 	}
 }
+
+// A link followed while logged out must not open a dialog after the login,
+// whose redirect is same-origin.
+func TestLoginDropsDialogFromNext(t *testing.T) {
+	for next, want := range map[string]string{
+		"/replicas/2?buka=resync":                "/replicas/2",
+		"/jobs/abc?buka=ulangi":                  "/jobs/abc",
+		"/jobs/abc?pesan=x&buka=ulangi":          "/jobs/abc?pesan=x",
+		"/replicas/2?b%75ka=resync":              "/replicas/2",
+		"/masters/2/replicas/new?bangun-ulang=1": "/masters/2/replicas/new?bangun-ulang=1",
+	} {
+		e := newEnv(t)
+		rec := e.do("POST", "/login", loginForm("admin", testPassword, next), nil)
+		wantCode(t, rec, http.StatusSeeOther)
+		wantLocation(t, rec, want)
+	}
+}

@@ -1117,7 +1117,8 @@ func (a *app) continueSent(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
 	detail["ack_sent"] = r.PostFormValue("ack_sent") == "1"
-	auditShownOwnCount(detail, r)
+	box := r.PostFormValue("box")
+	auditShownOwnCount(detail, r, box == "P143k" || box == "P197")
 	if r.PostFormValue("ack_sent") != "1" {
 		detail["result"] = "no_tick"
 		a.audit(r, "promote_continue_sent", auditJob, job.ServerID, detail, msgContinueSentTick)
@@ -1213,7 +1214,7 @@ func (a *app) openMaster(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
 	detail["ack_own"] = r.PostFormValue("ack_own") == "1"
-	auditShownOwnCount(detail, r)
+	auditShownOwnCount(detail, r, true)
 	// The tick before the token, as the emergency promote's: a post
 	// without it leaves the token unused.
 	if r.PostFormValue("ack_own") != "1" {
@@ -1272,7 +1273,7 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
 	backupAck := r.PostFormValue("backup_ack") == "1"
-	auditShownOwnCount(detail, r)
+	auditShownOwnCount(detail, r, true)
 	if in, gated := orchestrator.JobGateInput(job); gated {
 		var ack *bool
 		if in.Action == orchestrator.GatePromotePlanned {

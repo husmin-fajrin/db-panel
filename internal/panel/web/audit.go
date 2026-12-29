@@ -257,7 +257,8 @@ func limit(v any) any {
 
 // lengths replaces, in a refused or failed action's detail, each string
 // by its length in runes (<name>_len) and each list by its count
-// (<name>_count); numbers, booleans and the strings of auditKeptKeys stay.
+// (<name>_count); numbers, booleans, the strings of auditKeptKeys and
+// auditUnknownCount stay.
 func lengths(v any) any {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -267,7 +268,7 @@ func lengths(v any) any {
 	for k, val := range m {
 		switch x := val.(type) {
 		case string:
-			if auditKeptKeys[k] {
+			if auditKeptKeys[k] || x == auditUnknownCount {
 				out[k] = x
 				continue
 			}

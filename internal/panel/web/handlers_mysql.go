@@ -1279,7 +1279,7 @@ func (a *app) createReplica(w http.ResponseWriter, r *http.Request) {
 	p.Target = target
 	p.ForceDump = r.PostFormValue("force_dump") != ""
 	// What the form showed and the operator ticked (R-125).
-	auditApprovedList(detail, len(p.Inventory.Databases), selected)
+	auditApprovedList(detail, shownCount(r.PostFormValue("shown_databases"), maxShownDatabases), selected)
 	detail["confirm_wipe"] = r.PostFormValue("confirm_wipe") != ""
 	if rebuild {
 		detail["accept_connections"] = acceptConnections
@@ -1883,12 +1883,8 @@ func (a *app) changeReplicaDatabases(w http.ResponseWriter, r *http.Request, act
 	}
 	detail["databases"] = selected
 	// The add form lists what the replica does not follow, the remove form
-	// what it follows.
-	shown := len(p.Unfollowed)
-	if action == "remove_databases" {
-		shown = len(p.Followed)
-	}
-	auditApprovedList(detail, shown, selected)
+	// what it follows; each posts how many it listed.
+	auditApprovedList(detail, shownCount(r.PostFormValue("shown_databases"), maxShownDatabases), selected)
 	if id != "" {
 		detail["job_id"] = id
 	}

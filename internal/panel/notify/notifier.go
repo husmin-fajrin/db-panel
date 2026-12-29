@@ -65,6 +65,7 @@ var unsnoozableKinds = map[string]bool{
 	monitor.KindMasterStartBypassed:  true,
 	monitor.KindMasterStartBlocked:   true,
 	monitor.KindMasterReturned:       true,
+	monitor.KindQuarantineGrants:     true, // the old master may still be writable
 }
 
 // snoozableKinds are all the other alerts: a snooze silences them. Every
@@ -88,7 +89,6 @@ var snoozableKinds = map[string]bool{
 	monitor.KindBackupStale:         true,
 	monitor.KindReportTooLarge:      true,
 	monitor.KindVersionUntested:     true,
-	monitor.KindQuarantineGrants:    true,
 }
 
 // UnsnoozableKinds lists the kinds a snooze never silences, in AllKinds

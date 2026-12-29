@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -96,7 +97,7 @@ func TestAuditResyncRecordsApprovedList(t *testing.T) {
 	wantDetail(t, e, "replica_resync", approved(2, "gudang", "toko"))
 	_, first := newestAudit(t, e, "replica_resync")
 	post("toko")
-	wantDetail(t, e, "replica_resync", approved(2, "toko"))
+	wantDetail(t, e, "replica_resync", approved(1, "toko"))
 	if _, second := newestAudit(t, e, "replica_resync"); first["approved_sha256"] == second["approved_sha256"] {
 		t.Errorf("a changed list keeps the hash %v", second["approved_sha256"])
 	}
@@ -108,7 +109,7 @@ func TestAuditCreateReplicaRecordsAcknowledgements(t *testing.T) {
 	master := e.pairedOnline(t, "db-master")
 	e.pairedOnline(t, "db-calon")
 	e.makeMaster(t, master, shopDatabases...)
-	form := url.Values{"target": {"2"}, "databases": {"toko"}, "confirm_wipe": {"1"},
+	form := url.Values{"target": {"2"}, "databases": {"toko"}, "confirm_wipe": {"1"}, "shown_databases": {"2"},
 		// Never recorded.
 		"password": {mysqlSecret}, "token": {mysqlSecret}}
 	form = withToken(t, e, form, web.ActCreateReplica, "master", 1)
@@ -133,7 +134,7 @@ func TestAuditRebuildRecordsConnectionAcknowledgement(t *testing.T) {
 	}
 	f.setConnections(1, proto.ConnectionRow{Host: "10.0.0.50", User: "app", DB: "simrs", Count: 3, Kind: "sql"})
 	setLeftover(t, e, topo, threeLeftover())
-	form := withToken(t, e, rebuildForm("accept_connections", "1"), web.ActRebuildOldMaster, "server", 1)
+	form := withToken(t, e, rebuildForm("accept_connections", "1", "shown_databases", "2"), web.ActRebuildOldMaster, "server", 1)
 	wantCode(t, e.do("POST", "/masters/2/replicas", form, c), http.StatusSeeOther)
 	wantDetail(t, e, "create_replica", plus(approved(2, "toko", "gudang"),
 		"accept_connections", true, "confirm_wipe", true))
@@ -143,10 +144,11 @@ func TestAuditDatabaseChangesRecordApprovedList(t *testing.T) {
 	e, _, _ := newMySQLEnv(t)
 	c := e.cookie()
 	e.subsetReplica(t, []string{"gudang", "toko"}, archiveDatabases...)
-	form := withToken(t, e, url.Values{"databases": {"arsip"}}, web.ActAddDatabases, "replica", 2)
+	form := withToken(t, e, url.Values{"databases": {"arsip"}, "shown_databases": {"1"}}, web.ActAddDatabases, "replica", 2)
 	wantCode(t, e.do("POST", "/replicas/2/databases/add", form, c), http.StatusSeeOther)
 	wantDetail(t, e, "add_databases", approved(1, "arsip"))
-	form = withToken(t, e, url.Values{"databases": {"gudang"}, "drop_data": {"1"}, "confirm_name": {"db-replika"}},
+	form = withToken(t, e, url.Values{"databases": {"gudang"}, "drop_data": {"1"}, "confirm_name": {"db-replika"},
+		"shown_databases": {"2"}},
 		web.ActRemoveDatabases, "replica", 2)
 	wantCode(t, e.do("POST", "/replicas/2/databases/remove", form, c), http.StatusSeeOther)
 	wantDetail(t, e, "remove_databases", plus(approved(2, "gudang"), "drop_data", true))
@@ -225,4 +227,79 @@ func TestAuditAcknowledgementSummary(t *testing.T) {
 	if len([]rune(long)) > 120 {
 		t.Errorf("a value that is no hash is not cut: %d runes", len([]rune(long)))
 	}
+}
+
+// The number of databases shown is the one the form carried, not one counted
+// again at the post.
+func TestAuditShownCountComesFromTheForm(t *testing.T) {
+	e, _, _ := newMySQLEnv(t)
+	c := e.cookie()
+	e.subsetReplica(t, []string{"gudang", "toko"}, archiveDatabases...)
+	hidden := func(n int) string {
+		return fmt.Sprintf(`<input type="hidden" name="shown_databases" value="%d">`, n)
+	}
+	page := e.do("GET", "/replicas/2/databases", nil, c).Body.String()
+	add, remove, _ := strings.Cut(page, `action="/replicas/2/databases/remove"`)
+	if !strings.Contains(add, hidden(1)) || !strings.Contains(remove, hidden(2)) {
+		t.Fatalf("the forms do not carry what they show:\n%s", page)
+	}
+	post := func(path, action string, form url.Values) {
+		wantCode(t, e.do("POST", path, withToken(t, e, form, action, "replica", 2), c), http.StatusSeeOther)
+	}
+	// As seen before the inventory changed under the open page.
+	post("/replicas/2/databases/add", web.ActAddDatabases,
+		url.Values{"databases": {"arsip"}, "shown_databases": {"7"}})
+	wantDetail(t, e, "add_databases", map[string]any{"shown_databases": float64(7)})
+	// Missing or not a count: unknown, and the action is not refused.
+	for _, bad := range []string{"", "-1", "abc", "1.5", "1000001", "99999999999999999999"} {
+		form := url.Values{"databases": {"arsip"}}
+		if bad != "" {
+			form.Set("shown_databases", bad)
+		}
+		post("/replicas/2/databases/add", web.ActAddDatabases, form)
+		wantDetail(t, e, "add_databases", map[string]any{"shown_databases": "tidak diketahui"})
+		post("/replicas/2/databases/remove", web.ActRemoveDatabases, url.Values{"databases": {"gudang"},
+			"shown_databases": {bad}})
+		wantDetail(t, e, "remove_databases", map[string]any{"shown_databases": "tidak diketahui"})
+	}
+}
+
+// The create and rebuild forms carry the count they show.
+func TestAuditReplicaFormCarriesShownCount(t *testing.T) {
+	e, _, _ := controlEnv(t)
+	e.pairedOnline(t, "db-calon")
+	rec := e.do("GET", "/masters/1/replicas/new", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `<input type="hidden" name="shown_databases" value="2">`)
+}
+
+// An unknown count of the master's own transactions (box P197 posts -1) is
+// never recorded as a number.
+func TestAuditUnknownOwnCount(t *testing.T) {
+	e, _, _ := controlEnv(t)
+	c := e.cookie()
+	storeJob(t, e.st, plannedJob, orchestrator.KindPromotePlanned, 1,
+		`{"master_server_id":1,"candidate_server_id":2,"promotion_id":1,"promote_sent":true}`, store.JobPartial,
+		"Kunci master", "Jadikan master baru")
+	post := func(path, action string, form url.Values) {
+		e.do("POST", "/jobs/"+plannedJob+path, withToken(t, e, form, action+":"+plannedJob, "job", 1), c)
+	}
+	const unknown = "tidak diketahui"
+	post("/continue-sent", web.ActJobContinue, url.Values{"ack_sent": {"1"}, "own_count": {"-1"}, "box": {"P197"}})
+	wantDetail(t, e, "promote_continue_sent", map[string]any{"shown_own_count": unknown})
+	post("/continue-sent", web.ActJobContinue, url.Values{"ack_sent": {"1"}, "box": {"P197"}})
+	wantDetail(t, e, "promote_continue_sent", map[string]any{"shown_own_count": unknown})
+	// A box without a count showed none: nothing is recorded.
+	post("/continue-sent", web.ActJobContinue, url.Values{"ack_sent": {"1"}, "box": {"P143"}})
+	if _, d := newestAudit(t, e, "promote_continue_sent"); d["shown_own_count"] != nil {
+		t.Errorf("shown_own_count = %v for a box that showed none", d["shown_own_count"])
+	}
+	post("/open-master", web.ActJobOpenMaster, url.Values{"ack_own": {"1"}, "own_count": {"x"}})
+	wantDetail(t, e, "promote_open_master", map[string]any{"shown_own_count": unknown})
+	post("/continue-promote", web.ActJobContinue, url.Values{})
+	wantDetail(t, e, "promote_continue", map[string]any{"shown_own_count": unknown})
+	// Words stay words in a refused action's entry too, which keeps only
+	// the lengths of other strings.
+	e.do("POST", "/jobs/"+plannedJob+"/open-master", url.Values{"own_count": {"-1"}}, c)
+	wantDetail(t, e, "promote_open_master", map[string]any{"shown_own_count": unknown})
 }

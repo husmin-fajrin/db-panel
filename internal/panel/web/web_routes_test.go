@@ -6,10 +6,15 @@ package web_test
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +250,55 @@ func TestEveryStateChangingRouteWritesAudit(t *testing.T) {
 				t.Errorf("with a token: audit %+v", a)
 			}
 		})
+	}
+}
+
+// The walk above sees what handle registers, so nothing else may register on
+// the router's mux, or be given it.
+func TestRoutesAreRegisteredThroughHandleOnly(t *testing.T) {
+	fset := token.NewFileSet()
+	pkgs, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, path := range pkgs {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(src), "\n")
+		ast.Inspect(f, func(n ast.Node) bool {
+			use := false
+			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				use = n.Sel.Name == "Handle" || n.Sel.Name == "HandleFunc" || n.Sel.Name == "NewServeMux" ||
+					n.Sel.Name == "DefaultServeMux"
+			case *ast.Ident:
+				use = n.Name == "mux"
+			}
+			if use {
+				line := strings.TrimSpace(lines[fset.Position(n.Pos()).Line-1])
+				if at := path + ": " + line; !slices.Contains(found, at) {
+					found = append(found, at)
+				}
+			}
+			return true
+		})
+	}
+	want := []string{
+		"router.go: mux := http.NewServeMux()",
+		"router.go: mux.Handle(pattern, h)", // inside handle
+		"router.go: return SecurityHeaders(mux), patterns",
+	}
+	if !slices.Equal(found, want) {
+		t.Errorf("uses of the mux = %q, want %q: register every route with handle", found, want)
 	}
 }

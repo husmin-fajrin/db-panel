@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -73,6 +74,12 @@ func TestGuardEventsTakenFromHonestSenders(t *testing.T) {
 			return mID
 		}},
 	}
+	// The panel has no record of a server deleted and added again: its
+	// agent keeps the quarantined pin and its guards go on.
+	senders = append(senders, struct {
+		name  string
+		setup func(r *rig) int64
+	}{"unassigned", func(r *rig) int64 { return r.server("db-lepas") }})
 	for _, s := range senders {
 		for _, g := range guardEvents() {
 			t.Run(s.name+"/"+g.name, func(t *testing.T) {
@@ -98,7 +105,6 @@ func TestGuardEventsDroppedFromWrongRole(t *testing.T) {
 			_, topo := r.master("db-master")
 			return r.replica("db-replika", topo)
 		}},
-		{store.RoleUnassigned, func(r *rig) int64 { return r.server("db-lepas") }},
 	}
 	for _, s := range senders {
 		for _, g := range guardEvents() {
@@ -122,6 +128,32 @@ func TestGuardEventsDroppedFromWrongRole(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An old master deleted and added again is recorded unassigned: its
+// notices open and stay open, and the log says why they were taken.
+func TestGuardEventsOfReAddedOldMasterStayOpen(t *testing.T) {
+	for _, g := range []guardEvent{guardEvents()[0], guardEvents()[2]} {
+		t.Run(g.name, func(t *testing.T) {
+			r := newRig(t)
+			mID, topo := r.master("db-lama")
+			rID := r.replica("db-baru", topo)
+			r.promoted(topo, mID, rID, "done", "")
+			if err := r.st.DeleteServer(mID); err != nil {
+				t.Fatal(err)
+			}
+			id := r.server("db-lama-lagi")
+			r.m.HandleEvent(id, g.ev(t))
+			r.clk.Add(time.Minute)
+			r.m.tick()
+			if !r.isOpen(id, g.kind) {
+				t.Fatalf("%s not open; log:\n%s", g.kind, r.logs.String())
+			}
+			if log := r.logs.String(); !strings.Contains(log, "unassigned server; event taken") {
+				t.Fatalf("log does not tell it:\n%s", log)
+			}
+		})
 	}
 }
 

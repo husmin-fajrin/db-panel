@@ -2170,8 +2170,8 @@ karena bisa berarti kehilangan data atau dua master: master diduga
 tumbang, disk kritis, kunci replika terlepas, promote selesai sebagian,
 batas waktu kunci promote, master lama dikarantina, master lama terbuka
 kembali, master tidak dipin,
-kunci promote master dipertahankan, agent tidak masuk ke MySQL, dan empat
-peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
+kunci promote master dipertahankan, agent tidak masuk ke MySQL, hak akun
+MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
 waktunya, jumlah peringatan yang terbuka selama senyap, dan daftarnya
@@ -9768,7 +9768,9 @@ disetujui: "database ditampilkan", "database disetujui", "sidik daftar
 disetujui (SHA-256)" (atas nama database yang disetujui, diurutkan, satu
 nama per baris), "koneksi tersisa disetujui", "penghapusan data disetujui",
 "pernyataan Buka master dicentang", "pernyataan Teruskan promote dicentang",
-dan "transaksi hanya di master yang ditampilkan". Pemasangan agent yang gagal
+dan "transaksi hanya di master yang ditampilkan". Jumlah yang ditampilkan
+ditulis "tidak diketahui" bila halaman tidak mengetahuinya atau tidak
+mengirimnya. Pemasangan agent yang gagal
 sesudah tokennya terbukti sah dicatat juga, dengan hasil "pemasangan agent
 gagal di tahap <tahap>: <sebab>". Perintah `reset-password` dan
 `reset-local-agent` di host panel dicatat dengan pengguna "perintah server"

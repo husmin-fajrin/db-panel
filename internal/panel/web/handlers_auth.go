@@ -234,7 +234,7 @@ func (a *app) loginSucceeded(w http.ResponseWriter, r *http.Request, user store.
 	auth.SetSessionCookie(w, a.Sessions.Create(user.Username))
 	a.auditAs(r, user.Username, "login", auditSession, 0, nil, auditOK)
 	a.Logger.Info("login", "username", user.Username, "ip", ip)
-	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
+	http.Redirect(w, r, withoutDialog(safeNext(next)), http.StatusSeeOther)
 }
 
 // usernameKey is the per-username limiter key: the hex SHA-256 of the
@@ -296,6 +296,31 @@ func safeNext(next string) string {
 		}
 	}
 	return next
+}
+
+// withoutDialog drops the buka parameter from a path: the redirect after a
+// login is same-origin, so a link followed while logged out would open the
+// dialog it names (opensDialog).
+func withoutDialog(next string) string {
+	p, query, ok := strings.Cut(next, "?")
+	if !ok {
+		return next
+	}
+	query, fragment, hasFragment := strings.Cut(query, "#")
+	var kept []string
+	for _, param := range strings.Split(query, "&") {
+		key, _, _ := strings.Cut(param, "=")
+		if k, err := url.QueryUnescape(key); err != nil || k != "buka" {
+			kept = append(kept, param)
+		}
+	}
+	if len(kept) > 0 {
+		p += "?" + strings.Join(kept, "&")
+	}
+	if hasFragment {
+		p += "#" + fragment
+	}
+	return p
 }
 
 // sameOrigin rejects state-changing requests whose Origin (or, without one,
