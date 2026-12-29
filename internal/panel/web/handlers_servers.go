@@ -199,6 +199,9 @@ type serverDetailPage struct {
 	// StartLogUnread is the agent's report that the MySQL error log cannot
 	// be watched (P932, P936), as its words; "" otherwise (also: not known).
 	StartLogUnread string
+	// ProcessUnknown says the agent could not check which MySQL process
+	// it is connected to (processUnknownLine).
+	ProcessUnknown string
 	// LiftLines are the agent's PutBackPending (P425, P425a) and
 	// LiftEscalated (P427), as its words (agentLine); empty when none.
 	LiftLines []string
@@ -910,6 +913,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			if monitor.Live(v, p.Online, a.Now(), a.monitorSettings().StaleAfter) {
 				p.ReplicaPortsFull = replicaPortsFullLine(v.Snap)
 				p.StartLogUnread = startLogUnreadLine(srv.Name, v.Snap)
+				p.ProcessUnknown = processUnknownLine(v.Snap)
 			}
 			if srv.Role == store.RoleMaster && v.Snap != nil && v.Snap.MySQLOK && a.Hub.IsOnline(srv.ID) {
 				// The leftover lock marker (P418, or P418a while it refuses
@@ -1332,6 +1336,38 @@ func serverURL(id int64) string { return "/servers/" + strconv.FormatInt(id, 10)
 const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak %s (%d port), jadi agent menolak mengunci server ini untuk " +
 	"promote terencana. Jalankan di server ini sudo dbpanel agent forget-replica-port semua, lalu klik Periksa sekarang. " +
 	"Bila daftarnya penuh lagi: pilih port yang boleh dibuang; bila port itu dipakai replika yang masih tersambung, lepas dulu replika itu (Lepas replika di panel; untuk replika di luar panel, hentikan replikasinya di server itu), karena port replika yang tersambung masuk daftar lagi; hapus port itu dengan sudo dbpanel agent forget-replica-port <port>, lalu jalankan lagi sudo dbpanel agent forget-replica-port semua (menghapus satu port saja tidak menghapus tanda penuh)."
+
+// textProcessUnknown is P957: the server page's line while the agent's
+// process check says "unknown"; %s is one of processReasonWords.
+const textProcessUnknown = "Agent belum bisa memeriksa proses MySQL mana yang ia sambungi di server ini (%s). " +
+	"Ini saja bukan tanda kerusakan."
+
+// processReasonWords is P959: why the process check could not answer. The
+// agent sends a code; its own string is never shown.
+var processReasonWords = map[string]string{
+	proto.ProcessReasonNoConnection: "sambungannya sudah tertutup saat diperiksa",
+	proto.ProcessReasonNoProcess:    "proses di ujung sambungan tidak ditemukan",
+	proto.ProcessReasonUnreadable:   "keterangan proses di server itu tidak bisa dibaca",
+	proto.ProcessReasonGone:         "proses itu berakhir saat diperiksa",
+	proto.ProcessReasonNoDataDir:    "folder data MySQL layanan tidak bisa ditentukan",
+	proto.ProcessReasonServiceUnset: "nomor proses layanan MySQL tidak bisa dibaca",
+	proto.ProcessReasonTimeout:      "pemeriksaan tidak selesai tepat waktu",
+	proto.ProcessReasonError:        "pemeriksaan gagal",
+}
+
+// processUnknownLine is P957 for a report whose check says "unknown", ""
+// otherwise: "same", "different" (its alert says it) and no field (not
+// checked) show nothing.
+func processUnknownLine(snap *proto.HealthSnapshot) string {
+	if snap == nil || snap.ProcessCheck != proto.ProcessUnknown {
+		return ""
+	}
+	words, ok := processReasonWords[snap.ProcessReason]
+	if !ok {
+		words = "sebab tidak diketahui"
+	}
+	return fmt.Sprintf(textProcessUnknown, words)
+}
 
 // startLogUnreadLine is the agent's report of an error log it cannot
 // watch (P932, P936), labelled as its words; "" without one.

@@ -102,6 +102,9 @@ var kindNames = map[string]string{
 
 	// P935.
 	monitor.KindStartLogUnwatched: "log error MySQL master lama tidak terpantau",
+
+	// P958.
+	monitor.KindMySQLOtherInstance: "agent tersambung ke MySQL lain",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;

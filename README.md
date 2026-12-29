@@ -570,6 +570,41 @@ OPTION` di atas sudah memegang semuanya):
 Kata sandi MySQL yang Anda ketik melintas jaringan lewat HTTPS
 (terenkripsi).
 
+**Satu server, satu layanan MySQL.** Itu pemasangan yang didukung. Setiap
+kali melapor, agent memeriksa proses mana yang menjawab akun tersimpannya:
+apakah proses itu bekerja di folder data layanan MySQL server ini, atau
+memang proses layanan itu. Bila bukan (misalnya Port yang diisi milik MySQL
+kedua, atau port yang diterbitkan kontainer), panel membuka peringatan
+**Agent tersambung ke MySQL lain** (di Telegram: "agent tersambung ke
+MySQL lain"), yang tidak bisa dibungkam dengan Jangan ganggu. Panel tidak
+menolak perintah apa pun karena pemeriksaan ini. Isi peringatannya: "Agent
+di server ini tersambung ke MySQL yang bukan MySQL layanan server ini
+(folder datanya bukan folder data layanan), jadi kunci dan pemeriksaan panel
+di server ini bisa berlaku pada MySQL yang berbeda dari yang dipakai
+aplikasi. Bila MySQL layanan server ini mati, nyalakan dulu, sesudah
+mengikuti peringatan lain di halaman server ini, bila ada. Lalu di halaman
+server ini, kartu MySQL, pakai Hubungkan MySQL (tombol Hubungkan ulang bila
+ada) dengan Host dan Port dikosongkan, sehingga agent memakai soket MySQL
+layanan. Bila peringatan ini tetap ada sesudah itu, soket itu pun dijawab
+MySQL atau program lain: periksa di server itu dengan sudo ss -xlp dan sudo
+ss -ltnp, dan jangan hentikan apa pun sebelum pasti MySQL mana yang dipakai
+aplikasi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir
+yang menyatakan ini: <waktu>." Bila MySQL yang lain itu yang ingin dikelola
+panel, jadikan ia layanan MySQL server itu. Peringatan tertutup begitu
+laporan berikutnya menyatakan prosesnya sesuai; laporan yang tidak bisa
+memeriksa, atau tidak ada, tidak menutupnya.
+
+Bila agent tidak bisa memeriksa, tidak ada peringatan: halaman server hanya
+menulis "Agent belum bisa memeriksa proses MySQL mana yang ia sambungi di
+server ini (<sebab>). Ini saja bukan tanda kerusakan." Sebabnya salah satu:
+"sambungannya sudah tertutup saat diperiksa", "proses di ujung sambungan
+tidak ditemukan", "keterangan proses di server itu tidak bisa dibaca",
+"proses itu berakhir saat diperiksa", "folder data MySQL layanan tidak bisa
+ditentukan", "nomor proses layanan MySQL tidak bisa dibaca", "pemeriksaan
+tidak selesai tepat waktu", "pemeriksaan gagal", atau "sebab tidak
+diketahui". Agent versi lama tidak memeriksa, dan panel tidak menulis apa
+pun tentangnya.
+
 ### Siapkan master
 
 Panel memeriksa server, lalu mengaktifkan binary log, GTID, format binlog
@@ -2187,8 +2222,8 @@ karena bisa berarti kehilangan data atau dua master: master diduga
 tumbang, disk kritis, kunci replika terlepas, promote selesai sebagian,
 batas waktu kunci promote, master lama dikarantina, master lama terbuka
 kembali, master tidak dipin,
-kunci promote master dipertahankan, agent tidak masuk ke MySQL, hak akun
-MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
+kunci promote master dipertahankan, agent tidak masuk ke MySQL, agent
+tersambung ke MySQL lain, hak akun MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
 waktunya, jumlah peringatan yang terbuka antara waktu itu, dan daftarnya

@@ -96,3 +96,17 @@ func TestMySQLStatusFromOlderAgentIsUntested(t *testing.T) {
 		}
 	}
 }
+
+// TestProcessCheckFieldsOptional: an older agent's report parses with the
+// process check absent ("not checked"), and an unchecked report carries no
+// field.
+func TestProcessCheckFieldsOptional(t *testing.T) {
+	var s proto.HealthSnapshot
+	if err := json.Unmarshal([]byte(`{"mysql_ok":true}`), &s); err != nil || s.ProcessCheck != "" || s.ProcessReason != "" {
+		t.Fatalf("old report = %+v, %v", s, err)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(b), "process_") {
+		t.Fatalf("unchecked report = %s, %v", b, err)
+	}
+}

@@ -57,6 +57,8 @@ var alertKindLabels = map[string]string{
 	monitor.KindReportTooLarge: "Laporan kesehatan terlalu besar",
 	// P935.
 	monitor.KindStartLogUnwatched: "Log error MySQL master lama tidak terpantau",
+	// P958.
+	monitor.KindMySQLOtherInstance: "Agent tersambung ke MySQL lain",
 }
 
 func alertKindLabel(kind string) string {

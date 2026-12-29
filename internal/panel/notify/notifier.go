@@ -66,6 +66,7 @@ var unsnoozableKinds = map[string]bool{
 	monitor.KindMasterStartBlocked:   true,
 	monitor.KindMasterReturned:       true,
 	monitor.KindQuarantineGrants:     true, // the old master may still be writable
+	monitor.KindMySQLOtherInstance:   true, // the lock and guard may protect another MySQL
 }
 
 // snoozableKinds are all the other alerts: a snooze silences them. Every

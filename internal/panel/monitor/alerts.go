@@ -86,6 +86,11 @@ const (
 	// watch MySQL's error log, so a failed start is not seen (R-122);
 	// follows the agent's report (rules).
 	KindStartLogUnwatched = "start_log_unwatched"
+
+	// KindMySQLOtherInstance: the agent's login was answered by a process
+	// that is not the MySQL of the server's service (HealthSnapshot's
+	// ProcessCheck); follows the agent's report (rules).
+	KindMySQLOtherInstance = "mysql_other_instance"
 )
 
 // AllKinds returns every alert kind, in the order of spec 5.3.
@@ -97,7 +102,7 @@ func AllKinds() []string {
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
 		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested,
-		KindQuarantineGrants, KindStartLogUnwatched}
+		KindQuarantineGrants, KindStartLogUnwatched, KindMySQLOtherInstance}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -609,7 +614,35 @@ var alertRules = []alertRule{
 		},
 		judgedWhile: func(View, ruleCtx) bool { return true },
 	},
+	{
+		// Any server: another MySQL answers the agent. Only a report that
+		// says "same" closes it: "unknown", or no answer at all (an older
+		// agent, MySQL not answering), leaves the last positive answer
+		// standing, whose time the message keeps.
+		kind: KindMySQLOtherInstance,
+		open: func(v View, _ ruleCtx) (bool, string) {
+			if v.Snap == nil || v.Snap.ProcessCheck != proto.ProcessDifferent {
+				return false, ""
+			}
+			return true, fmt.Sprintf(textOtherInstance, v.ReceivedAt.Local().Format("02-01 15:04"))
+		},
+		close: func(v View, _ ruleCtx) bool {
+			return v.Snap != nil && v.Snap.ProcessCheck == proto.ProcessSame
+		},
+		judgedWhile: func(View, ruleCtx) bool { return true },
+	},
 }
+
+// textOtherInstance is P956: the message of mysql_other_instance; %s is
+// the time of the last report that said so.
+const textOtherInstance = "Agent di server ini tersambung ke MySQL yang bukan MySQL layanan server ini (folder datanya " +
+	"bukan folder data layanan), jadi kunci dan pemeriksaan panel di server ini bisa berlaku pada MySQL yang berbeda " +
+	"dari yang dipakai aplikasi. Bila MySQL layanan server ini mati, nyalakan dulu, sesudah mengikuti peringatan lain " +
+	"di halaman server ini, bila ada. Lalu di halaman server ini, kartu MySQL, pakai Hubungkan MySQL (tombol " +
+	"Hubungkan ulang bila ada) dengan Host dan Port dikosongkan, sehingga agent memakai soket MySQL layanan. Bila " +
+	"peringatan ini tetap ada sesudah itu, soket itu pun dijawab MySQL atau program lain: periksa di server itu " +
+	"dengan sudo ss -xlp dan sudo ss -ltnp, dan jangan hentikan apa pun sebelum pasti MySQL mana yang dipakai " +
+	"aplikasi. Yang didukung: satu server, satu layanan MySQL. Laporan terakhir yang menyatakan ini: %s."
 
 // backupReportCurrent: the master's last report may be judged as now (its
 // newest file's age extrapolated from it): the agent is connected and the
