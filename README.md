@@ -5007,6 +5007,12 @@ baru>".
   mengubah perannya (unlock-master atau set-role) sesudah master baru bisa
   ditulisi, jadi panel tidak mengirim karantina ke sana. Pastikan aplikasi hanya
   menulis ke satu server; cara menguncinya ada di halaman server itu.".
+  Bila waktu pelepasan yang tercatat lebih baru daripada jam server itu:
+  "Master lama belum dikarantina: waktu pelepasan oleh root (unlock-master atau
+  set-role) yang dicatat agent-nya lebih baru daripada jam server itu sekarang
+  sehingga umurnya tidak bisa diketahui, jadi panel tidak mengirim karantina ke
+  sana. Pastikan aplikasi hanya menulis ke satu server; cara menguncinya ada di
+  halaman server itu.".
 - "Sudah saya alihkan" menjawab: "Master lama <server> belum dikarantina:
   <sebab>, jadi panel tidak mengirim karantina ke sana selama laporan itu.
   Pastikan aplikasi hanya menulis ke satu server; bila server itu harus

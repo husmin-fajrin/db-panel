@@ -257,10 +257,13 @@ type cutoverPage struct {
 	WritePause        string
 	QuarantinePending bool
 	QuarantineHeld    bool // pending and held back (monitor.HoldsPending)
-	HeldNotOpen       bool // held, and the server does not read open
-	OldConns          connectionsView
-	NewConns          connectionsView
-	EveryMS           int
+	// HeldAhead: held over a release dated ahead of the server's clock, so
+	// the banner does not say when it was made (monitor.ReleaseAhead).
+	HeldAhead   bool
+	HeldNotOpen bool // held, and the server does not read open
+	OldConns    connectionsView
+	NewConns    connectionsView
+	EveryMS     int
 }
 
 // cutoverPage shows GET /masters/{id}/cutover.
@@ -298,6 +301,7 @@ func (a *app) renderCutover(w http.ResponseWriter, r *http.Request, status int, 
 			p.QuarantineHeld = monitor.HoldsPending(v.Snap, v.ReceivedAt, prom)
 			broken, _ := monitor.QuarantineReading(v.Snap)
 			p.HeldNotOpen = p.QuarantineHeld && !broken
+			p.HeldAhead = p.QuarantineHeld && monitor.ReleaseAhead(v.Snap)
 		}
 		if p.Planned && prom.LockAt != nil && prom.FinishedAt != nil {
 			p.WritePause = fmtDuration(int64(prom.FinishedAt.Sub(*prom.LockAt).Seconds()))

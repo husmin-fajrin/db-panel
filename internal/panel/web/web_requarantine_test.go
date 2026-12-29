@@ -220,3 +220,43 @@ func TestHeldPendingQuarantinePage(t *testing.T) {
 		t.Fatal("banner calls a closed server opened")
 	}
 }
+
+// TestHeldFutureReleasePages (E12 I-1): over a release dated ahead of that
+// server's clock, neither the old master's page nor the cutover page says it
+// came after the promote, open or not.
+func TestHeldFutureReleasePages(t *testing.T) {
+	mon := &fakeMonitor{}
+	e, _, _ := promotedEnv(t, func(d *web.Deps) { d.Monitor = mon })
+	prom, err := e.st.PromotionByOldMaster(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := time.Now().Add(-time.Hour)
+	prom.StartedAt, prom.FinishedAt, prom.WritableAt = finished.Add(-time.Minute), &finished, &finished
+	prom.ReplicasJSON = `[{"server_id":1,"role":"old_master","state":"quarantine_pending","tried_at":"` +
+		finished.UTC().Format(time.RFC3339) + `"}]`
+	if err := e.st.UpdatePromotion(prom); err != nil {
+		t.Fatal(err)
+	}
+	snap := proto.HealthSnapshot{MySQLOK: true, RolePin: "master", QuarantineRecords: "ok", RootRelease: "unknown",
+		RootReleaseAt: time.Now().Add(time.Hour).Unix(), ClockUnixMS: time.Now().UnixMilli()}
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleQuarantined, ReceivedAt: time.Now(), Snap: &snap,
+		QuarantinePending: true, Status: monitor.Status{Code: monitor.StatusQuarantined, Severity: monitor.SevCrit}})
+	c := e.cookie()
+	cutover := "/masters/" + strconv.FormatInt(prom.NewMasterServerID, 10) + "/cutover"
+	for _, open := range []bool{true, false} {
+		if !open {
+			snap.RolePin, snap.ReadOnly, snap.SuperReadOnly = "replica", true, true
+		}
+		for _, path := range []string{"/servers/1", cutover} {
+			rec := e.do("GET", path, nil, c)
+			wantCode(t, rec, http.StatusOK)
+			wantNoBody(t, rec, "sesudah master baru bisa ditulisi")
+			if path == cutover {
+				wantBody(t, rec, "Master lama belum dikarantina: waktu pelepasan oleh root (unlock-master atau set-role) "+
+					"yang dicatat agent-nya lebih baru daripada jam server itu sekarang sehingga umurnya tidak bisa diketahui, "+
+					"jadi panel tidak mengirim karantina ke sana.")
+			}
+		}
+	}
+}
