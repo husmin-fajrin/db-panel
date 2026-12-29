@@ -1961,3 +1961,6 @@ func WrapProcessCheck(wrap func(run func() (string, string)) (string, string)) (
 	}
 	return func() { runProcessCheck = old }
 }
+
+// LayoutFromHelp fills a layout from a help text the way DiscoverLayout does.
+var LayoutFromHelp = layoutFromHelp

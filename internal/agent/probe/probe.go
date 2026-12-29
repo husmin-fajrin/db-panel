@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -191,12 +192,14 @@ func probeMySQL(ctx context.Context, sys System) proto.MySQLInfo {
 	// reads without a MYSQL_HOME. An init script that starts mysqld with
 	// a MYSQL_HOME of its own is not followed here: there the option file
 	// it adds is read at start but not by this probe.
-	if out, err := sys.OutputClean(ctx, mysqld, "--verbose", "--help"); err == nil {
+	if out, err := MysqldHelp(ctx, sys, mysqld, nil); err == nil {
 		port, dir := parseMysqldHelp(out)
 		if port > 0 {
 			info.Port = port
 		}
 		info.DataDir = dir
+	} else {
+		slog.Warn("cannot read mysqld's configuration", "err", err)
 	}
 	return info
 }

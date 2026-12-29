@@ -16,11 +16,11 @@ import (
 )
 
 // TestValidateConfigClean: mysqld --validate-config runs in the clean
-// environment (System.OutputClean).
+// environment (System.OutputAs).
 func TestValidateConfigClean(t *testing.T) {
 	key := "/usr/sbin/mysqld --defaults-file=/etc/mysql/my.cnf --validate-config"
 	sys := &fakeSystem{outputs: map[string]string{key: ""}}
-	h := newHost(Layout{MysqldPath: "/usr/sbin/mysqld", ConfigFile: "/etc/mysql/my.cnf"}, nil, sys, nil)
+	h := newHost(Layout{MysqldPath: "/usr/sbin/mysqld", ConfigFile: "/etc/mysql/my.cnf", DataDir: ownedDir(t, 1234, 1234)}, nil, sys, nil)
 	if err := h.ValidateConfig(context.Background()); err != nil {
 		t.Fatal(err)
 	}

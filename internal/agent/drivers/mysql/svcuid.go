@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -91,6 +92,33 @@ func serviceCredential(dir string) (*syscall.Credential, error) {
 		return nil, errServiceRoot
 	}
 	return &syscall.Credential{Uid: uid, Gid: gid}, nil
+}
+
+// dataDirOwner is the ids of the owner of the data directory dir, a symlink
+// followed (a data directory moved elsewhere), without supplementary groups:
+// never root's user or group.
+func dataDirOwner(dir string) (*syscall.Credential, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := serviceCredential(real)
+	if err != nil {
+		return nil, err
+	}
+	if cred.Gid == 0 {
+		// Owned by the account but by root's group: its own group.
+		u, err := user.LookupId(strconv.FormatUint(uint64(cred.Uid), 10))
+		if err != nil {
+			return nil, err
+		}
+		gid, err := strconv.ParseUint(u.Gid, 10, 32)
+		if err != nil || gid == 0 {
+			return nil, errServiceRoot
+		}
+		cred.Gid = uint32(gid)
+	}
+	return cred, nil
 }
 
 // execAsService runs name as the owner of dir (serviceCredential). When

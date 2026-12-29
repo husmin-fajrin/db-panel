@@ -211,11 +211,11 @@ func (noMySQLSystem) Exists(string) bool              { return false }
 func (noMySQLSystem) Output(context.Context, string, ...string) ([]byte, error) {
 	return nil, errors.New("not found")
 }
-func (noMySQLSystem) OutputClean(context.Context, string, ...string) ([]byte, error) {
-	return nil, errors.New("not found")
-}
 func (noMySQLSystem) OutputCleanEnv(context.Context, []string, string, ...string) ([]byte, error) {
 	return nil, errors.New("not found")
+}
+func (noMySQLSystem) OutputAs(context.Context, *syscall.Credential, []string, string, ...string) ([]byte, []byte, error) {
+	return nil, nil, errors.New("not found")
 }
 func (noMySQLSystem) Hostname() (string, error)             { return "h", nil }
 func (noMySQLSystem) Statfs(string) (uint64, uint64, error) { return 0, 0, errors.New("no") }

@@ -239,10 +239,46 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// validateTimeout bounds mysqld --validate-config: it runs as the MySQL
+// account, which can stop it.
+const validateTimeout = time.Minute
+
+const (
+	// textValidateOwner is P977.
+	textValidateOwner = "konfigurasi MySQL tidak bisa divalidasi: pemilik direktori data %q tidak bisa dipakai (%v), dan agent tidak menjalankan mysqld sebagai root; periksa pemilik direktori data itu di server ini, lalu ulangi"
+	// textValidatePartial is P978.
+	textValidatePartial = "konfigurasi MySQL tidak bisa divalidasi penuh: akun pemilik direktori data tidak bisa membaca semua berkas opsi; buat berkas yang disebut di sini bisa dibaca akun itu, lalu ulangi: %s"
+)
+
+// skippedOptions is in mysqld's words when it gave up on an option file: it
+// still exits 0 and validates the rest.
+const skippedOptions = "Stopped processing the '"
+
+// ValidateConfig runs mysqld --validate-config, which creates and deletes a
+// file in the data directory and reads what was persisted there, as that
+// directory's owner: never as root (probe/mysqld.go). Only its verdict is
+// used.
 func (h *host) ValidateConfig(ctx context.Context) error {
+	var cred *syscall.Credential
+	if os.Geteuid() == 0 {
+		var err error
+		if cred, err = dataDirOwner(h.l.DataDir); err != nil {
+			return fmt.Errorf(textValidateOwner, h.l.DataDir, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
+	defer cancel()
 	// --defaults-file must be the first option.
-	if _, err := h.sys.OutputClean(ctx, h.l.MysqldPath, "--defaults-file="+h.l.ConfigFile, "--validate-config"); err != nil {
-		return fmt.Errorf("konfigurasi MySQL tidak valid: %s", errText(err))
+	_, stderr, err := h.sys.OutputAs(ctx, cred, []string{"HOME=/nonexistent"}, h.l.MysqldPath, "--defaults-file="+h.l.ConfigFile, "--validate-config")
+	said := strings.TrimSpace(string(stderr))
+	if err != nil {
+		if said != "" {
+			return fmt.Errorf("konfigurasi MySQL tidak valid: %v: %s", err, said)
+		}
+		return fmt.Errorf("konfigurasi MySQL tidak valid: %v", err)
+	}
+	if strings.Contains(said, skippedOptions) {
+		return fmt.Errorf(textValidatePartial, said)
 	}
 	return nil
 }

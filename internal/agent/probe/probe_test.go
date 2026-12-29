@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
@@ -24,7 +25,8 @@ type fakeSystem struct {
 	host     string
 	hostErr  error
 	plain    []string // commands passed to Output
-	clean    []string // commands passed to OutputClean
+	clean    []string // commands passed to OutputAs
+	creds    []*syscall.Credential
 }
 
 func (f *fakeSystem) ReadFile(path string) ([]byte, error) {
@@ -46,13 +48,25 @@ func (f *fakeSystem) Output(ctx context.Context, name string, args ...string) ([
 	return f.output(name, args...)
 }
 
-func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+// OutputAs records the run in clean, the --no-defaults that leads it left
+// out.
+func (f *fakeSystem) OutputAs(_ context.Context, cred *syscall.Credential, _ []string, name string, args ...string) ([]byte, []byte, error) {
+	if len(args) > 0 && args[0] == "--no-defaults" {
+		args = args[1:]
+	}
+	f.creds = append(f.creds, cred)
 	f.clean = append(f.clean, strings.Join(append([]string{name}, args...), " "))
-	return f.output(name, args...)
+	out, err := f.output(name, args...)
+	return out, nil, err
 }
 
-func (f *fakeSystem) OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error) {
-	return f.OutputClean(ctx, name, args...)
+// OutputCleanEnv is the --print-defaults run: without an answer of its own
+// no option file sets anything.
+func (f *fakeSystem) OutputCleanEnv(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	if out, ok := f.outputs[strings.Join(append([]string{name}, args...), " ")]; ok {
+		return []byte(out), nil
+	}
+	return []byte("/usr/sbin/mysqld would have been started with the following arguments:\n\n"), nil
 }
 
 func (f *fakeSystem) output(name string, args ...string) ([]byte, error) {

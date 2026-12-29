@@ -74,9 +74,8 @@ var runProcessCheck = func(ctx context.Context, d *Driver, l Layout, c net.Conn,
 // rediscoverLayout is l with the data directory and pid file its option
 // files give now: the Host keeps the layout of the agent's start (or
 // MySQL's installation). It runs only mysqld --print-defaults, which reads
-// option files and writes nothing; DiscoverLayout's mysqld --verbose --help
-// creates and deletes a file in the data directory, and a health report
-// writes nowhere. Tests replace it.
+// option files and writes nothing, and a health report writes nowhere.
+// Tests replace it.
 var rediscoverLayout = func(ctx context.Context, d *Driver, l Layout) (Layout, error) {
 	h, err := d.host()
 	if err != nil {

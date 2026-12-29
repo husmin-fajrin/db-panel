@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -73,8 +74,9 @@ func FindMysqld(sys probe.System) (string, error) {
 
 // DiscoverLayout asks the system and mysqld where MySQL lives. It runs only
 // `systemctl list-unit-files` and `pgrep -x mysqld_safe` (the service
-// kind, found first), then `mysqld --verbose --help`, and otherwise checks
-// which files exist.
+// kind, found first), then `mysqld --print-defaults` and `mysqld --verbose
+// --help` (probe.MysqldHelp: never as root on the data directory), and
+// otherwise checks which files exist.
 func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	mysqld, err := FindMysqld(sys)
 	if err != nil {
@@ -85,21 +87,24 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	// The service kind first: the option files depend on it.
 	l.ServiceKind, l.ServiceName = discoverService(ctx, sys)
 
-	// mysqld may exit non-zero (e.g. a warning about running as root) after
-	// printing the full help, so use whatever it wrote. It runs in the
-	// clean environment: with a MYSQL_HOME, mysqld lists $MYSQL_HOME/my.cnf
-	// among the option files, and a systemd unit or the mysqld_safe kind
-	// never gets the agent's at start (spec 5.6, R-201). An init script
-	// starts mysqld in the agent's environment, so that kind keeps the
-	// agent's MYSQL_HOME (initScriptMySQLHome), as the start lock check does.
-	out, err := sys.OutputCleanEnv(ctx, initScriptMySQLHome(l.ServiceKind), mysqld, "--verbose", "--help")
-	if len(out) == 0 {
-		if err == nil {
-			err = errors.New("no output")
-		}
-		return Layout{}, errors.New("gagal membaca konfigurasi bawaan mysqld: " + err.Error())
+	// It runs in the clean environment: with a MYSQL_HOME, mysqld lists
+	// $MYSQL_HOME/my.cnf among the option files, and a systemd unit or the
+	// mysqld_safe kind never gets the agent's at start (spec 5.6, R-201).
+	// An init script starts mysqld in the agent's environment, so that
+	// kind keeps the agent's MYSQL_HOME (initScriptMySQLHome), as the
+	// start lock check does.
+	out, err := probe.MysqldHelp(ctx, sys, mysqld, initScriptMySQLHome(l.ServiceKind))
+	if err != nil {
+		return Layout{}, fmt.Errorf("gagal membaca konfigurasi bawaan mysqld: %w", err)
 	}
-	parseHelp(out, &l)
+	layoutFromHelp(sys, out, &l)
+	return l, nil
+}
+
+// layoutFromHelp fills l from the help: its rows, the main option file among
+// those it lists and that file's include directory.
+func layoutFromHelp(sys probe.System, out []byte, l *Layout) {
+	parseHelp(out, l)
 
 	for _, f := range l.ConfigFiles {
 		if !strings.HasPrefix(f, "~") && sys.Exists(f) {
@@ -119,7 +124,6 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	if b, err := sys.ReadFile(l.ConfigFile); err == nil {
 		l.IncludeDir = lastIncludeDir(b)
 	}
-	return l, nil
 }
 
 // parseHelp reads the option file list and the port, socket, datadir,

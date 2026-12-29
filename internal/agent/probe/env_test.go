@@ -44,7 +44,7 @@ func TestCleanEnv(t *testing.T) {
 }
 
 // TestVerboseHelpClean: probe's mysqld --verbose --help runs in the clean
-// environment (System.OutputClean), not the agent's.
+// environment (System.OutputAs), not the agent's.
 func TestVerboseHelpClean(t *testing.T) {
 	sys := ubuntuSystem(t)
 	if _, err := Collect(context.Background(), sys, "1"); err != nil {
@@ -60,13 +60,13 @@ func TestVerboseHelpClean(t *testing.T) {
 	}
 }
 
-// TestRealOutputClean: the real System's OutputClean hands the program
+// TestRealOutputClean: the real System's OutputCleanEnv hands the program
 // the clean environment.
 func TestRealOutputClean(t *testing.T) {
 	t.Setenv("MYSQL_PWD", "rahasia")
 	t.Setenv("LIBMYSQL_PLUGIN_DIR", "/tmp/plugins")
 	t.Setenv("DBPANEL_PROBE_KEEP", "ya")
-	out, err := RealSystem().OutputClean(context.Background(), "env")
+	out, err := RealSystem().OutputCleanEnv(context.Background(), nil, "env")
 	if err != nil {
 		t.Fatal(err)
 	}

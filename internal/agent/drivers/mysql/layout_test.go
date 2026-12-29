@@ -6,20 +6,24 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 // fakeSystem is a probe.System whose files, programs and command outputs are
 // fixed by the test.
 type fakeSystem struct {
-	files   map[string]string // path -> content (exists)
-	exists  map[string]bool   // paths that exist without content
-	bins    map[string]string // LookPath name -> path
-	outputs map[string]string // "name arg ..." -> stdout
-	ran     []string          // commands passed to Output or OutputClean
-	clean   []string          // commands passed to OutputClean or OutputCleanEnv
-	sets    [][]string        // OutputCleanEnv's set, per entry of clean
+	files   map[string]string     // path -> content (exists)
+	exists  map[string]bool       // paths that exist without content
+	bins    map[string]string     // LookPath name -> path
+	outputs map[string]string     // "name arg ..." -> stdout
+	ran     []string              // commands passed to Output, OutputAs or OutputCleanEnv
+	clean   []string              // commands passed to OutputAs or OutputCleanEnv
+	sets    [][]string            // their set, per entry of clean
+	creds   []*syscall.Credential // OutputAs's ids, per run
+	stderr  string                // what OutputAs's program writes there
 }
 
 func (f *fakeSystem) ReadFile(path string) ([]byte, error) {
@@ -50,14 +54,41 @@ func (f *fakeSystem) Output(ctx context.Context, name string, args ...string) ([
 	return nil, errors.New("exit status 1")
 }
 
-func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return f.OutputCleanEnv(ctx, nil, name, args...)
+// noDefaults is --print-defaults when no option file sets anything.
+const noDefaults = "/usr/sbin/mysqld would have been started with the following arguments:\n\n"
+
+// withoutNoDefaults are a run's arguments without the --no-defaults that leads the
+// help run's.
+func withoutNoDefaults(args []string) []string {
+	if len(args) > 0 && args[0] == "--no-defaults" {
+		return args[1:]
+	}
+	return args
 }
 
-// OutputCleanEnv answers outputs["name args... set..."] when set is not
-// empty and that key exists, else outputs["name args..."].
+// OutputAs records the run in clean and answers like OutputCleanEnv.
+func (f *fakeSystem) OutputAs(ctx context.Context, cred *syscall.Credential, set []string, name string, args ...string) ([]byte, []byte, error) {
+	f.creds = append(f.creds, cred)
+	out, err := f.OutputCleanEnv(ctx, set, name, withoutNoDefaults(args)...)
+	return out, []byte(f.stderr), err
+}
+
+// OutputCleanEnv answers outputs["name args... set..."] when set (without
+// the HOME every probe run gets) is not empty and that key exists, else
+// outputs["name args..."]. A --print-defaults run without an answer of its
+// own prints no option and is not recorded.
 func (f *fakeSystem) OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error) {
 	key := strings.Join(append([]string{name}, args...), " ")
+	set = slices.DeleteFunc(slices.Clone(set), func(v string) bool { return v == "HOME=/nonexistent" })
+	if len(set) == 0 {
+		set = nil
+	}
+	if slices.Equal(args, []string{"--print-defaults"}) {
+		if out, ok := f.outputs[key]; ok {
+			return []byte(out), nil
+		}
+		return []byte(noDefaults), nil
+	}
 	f.clean = append(f.clean, key)
 	f.sets = append(f.sets, set)
 	if len(set) > 0 {

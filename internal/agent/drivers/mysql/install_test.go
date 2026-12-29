@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,12 +103,21 @@ func (s *fakeSystem) Output(_ context.Context, name string, args ...string) ([]b
 	return nil, fmt.Errorf("unexpected command %q", cmd)
 }
 
-// OutputClean answers like Output (the log does not tell them apart).
-func (s *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return s.Output(ctx, name, args...)
+// OutputAs answers like Output, the --no-defaults of the help run left out.
+func (s *fakeSystem) OutputAs(ctx context.Context, _ *syscall.Credential, _ []string, name string, args ...string) ([]byte, []byte, error) {
+	if len(args) > 0 && args[0] == "--no-defaults" {
+		args = args[1:]
+	}
+	out, err := s.Output(ctx, name, args...)
+	return out, nil, err
 }
 
+// OutputCleanEnv answers like Output (the log does not tell them apart).
+// A --print-defaults run without an answer of its own prints no option.
 func (s *fakeSystem) OutputCleanEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	if _, ok := s.outputs[name+" --print-defaults"]; !ok && slices.Equal(args, []string{"--print-defaults"}) {
+		return []byte("/usr/sbin/mysqld would have been started with the following arguments:\n\n"), nil
+	}
 	return s.Output(ctx, name, args...)
 }
 
