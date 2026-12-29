@@ -45,11 +45,16 @@ const (
 	textRemedyGrantAdmin = "Jalankan di server ini: sudo dbpanel agent grant-admin."
 	// textRemedyRootGrant is P914: MySQL takes a GRANT; the statements.
 	textRemedyRootGrant = "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; %s."
-	// textRemedyLocked is P915: both flags on and not pinned quarantined;
-	// the statements.
-	textRemedyLocked = "Server ini masih terkunci baca-saja penuh, jadi MySQL menolak GRANT dan grant-admin belum " +
-		"bisa dipakai; selama itu server ini tidak menerima tulisan aplikasi. Begitu kuncinya tidak terpasang lagi, " +
-		"sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; %s."
+	// textRemedyLocked is P915, before P922: both flags on and not pinned
+	// quarantined. This is shown only after the new master was read
+	// writable, so the lock must stay.
+	textRemedyLocked = "Server ini masih terkunci baca-saja penuh. Jangan membuka kuncinya untuk menjalankan GRANT: " +
+		"master baru sudah menerima tulisan, jadi akan ada dua master yang bisa ditulis. "
+	// textRemedyFullAccount is P922: connecting another account touches
+	// neither the lock nor the pins, and no account can be created or
+	// granted on a locked server.
+	textRemedyFullAccount = "Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin " +
+		"MySQL yang sudah punya semua hak, lalu tekan Hubungkan MySQL."
 	// textRemedyReset is P916: a refused login, after P917 on a server
 	// pinned quarantined.
 	textRemedyReset = " Atau jalankan di server ini: sudo dbpanel agent reset-admin (ia menolak bila server ini " +
@@ -153,7 +158,7 @@ func (d *Driver) refusalGrantsNote(ctx context.Context, h Host, failure *account
 		account, missing, err = readGrants(ctx, h)
 		switch {
 		case err != nil:
-			return fmt.Sprintf(textRefusedUnread, err)
+			return fmt.Sprintf(textRefusedUnread, err) + " " + textRemedyFullAccount + textRemedyAgain
 		case len(missing) == 0:
 			return ""
 		}
@@ -176,7 +181,7 @@ func (d *Driver) refusalGrantsNote(ctx context.Context, h Host, failure *account
 	case pinned && locked:
 		remedy = textRemedyGrantAdmin
 	case locked:
-		remedy = fmt.Sprintf(textRemedyLocked, strings.Join(missing, "; "))
+		remedy = textRemedyLocked + textRemedyFullAccount
 	default:
 		remedy = fmt.Sprintf(textRemedyRootGrant, strings.Join(missing, "; "))
 	}

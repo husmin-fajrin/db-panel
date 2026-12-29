@@ -155,7 +155,7 @@ func TestQuarantineRefusedSaysWeakAccount(t *testing.T) {
 	refused("quarantined, locked", q, proto.CodeInternal, append([]string{byCLI}, weak...), []string{"sql_log_bin"})
 	m, _ = rig("master", "")
 	refused("master, locked", m, proto.CodeInternal,
-		append([]string{"MySQL menolak GRANT", "tidak menerima tulisan aplikasi", grant}, weak...), []string{byCLI})
+		append([]string{"Jangan membuka kuncinya", "Hubungkan ulang"}, weak...), []string{byCLI, "sql_log_bin", "GRANT "})
 
 	// The printed remedy of the writable master is enough.
 	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", grant)
@@ -261,6 +261,73 @@ func TestQuarantineGrantsUnreadNeverDelays(t *testing.T) {
 	res = decode[proto.QuarantineResult](t, r.quarantine(quarantineParams))
 	if !res.Applied || !strings.Contains(res.GrantsNote, "login ditolak (uji)") || !strings.Contains(res.GrantsNote, "tidak bisa diperiksa") {
 		t.Errorf("error: %+v", res)
+	}
+}
+
+// TestQuarantineLockedMasterExitByConnect (R-137): a master still pinned
+// master, locked, with a weak account: connecting an account that has the
+// privileges and sending again quarantines it, the lock never lifted. The
+// same exit is named when the privileges cannot be read.
+func TestQuarantineLockedMasterExitByConnect(t *testing.T) {
+	r := newQuarantineRig(t)
+	var version string
+	if err := r.db.QueryRow("SELECT @@version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"lemah", "pengganti"} {
+		execAll(t, r.db, "CREATE USER '"+user+"'@'localhost' IDENTIFIED BY 'Lemah-12345'")
+		execAll(t, r.db, mysql.PanelMasterGrants(user+"@localhost", version)...)
+	}
+	execAll(t, r.db, "REVOKE SYSTEM_VARIABLES_ADMIN ON *.* FROM 'lemah'@'localhost'")
+	creds := storedCreds(t, r.inst, "lemah")
+	r.seenHosts("10.9.9.9")
+	r.promoted()
+	execAll(t, r.db, "SET GLOBAL super_read_only = ON")
+	dir := pinDir(t, "master", "")
+	p := newPinRig(t, r.inst.HostWith(creds), dir)
+	p.d.SeenPath = r.seen
+	p.d.Creds = creds
+	execAll(t, r.db, "SET GLOBAL log_output = 'TABLE'", "SET GLOBAL general_log = ON")
+	locked := func(when string) {
+		t.Helper()
+		if sro, ro := readOnly(t, r.db); !sro || !ro {
+			t.Fatalf("%s: flags %v %v", when, sro, ro)
+		}
+	}
+	failed := func(want ...string) {
+		t.Helper()
+		resp := p.dispatch("mysql.quarantine", quarantineParams)
+		if resp.OK || resp.Error == nil {
+			t.Fatalf("%+v, want the quarantine to fail", resp)
+		}
+		for _, w := range want {
+			if !strings.Contains(resp.Error.AccountNote, w) {
+				t.Errorf("note lacks %q: %q", w, resp.Error.AccountNote)
+			}
+		}
+		locked("after the failure")
+	}
+
+	failed("Jangan membuka kuncinya", "Hubungkan ulang", "Hubungkan MySQL", "tekan lagi tombol yang sama")
+	restore := mysql.SetQuarantineGrants(func(context.Context, mysql.Host) (string, []string, error) {
+		return "", nil, errors.New("tak terbaca (uji)")
+	}, time.Minute)
+	failed("tak terbaca (uji)", "Hubungkan ulang", "Hubungkan MySQL", "tekan lagi tombol yang sama")
+	restore()
+
+	if resp := p.dispatch("mysql.connect", proto.ConnectParams{User: "pengganti", Password: "Lemah-12345", Host: "localhost", Port: r.inst.Port}); !resp.OK {
+		t.Fatalf("connect on a locked master: %+v", resp.Error)
+	}
+	locked("after connecting")
+	res := decode[proto.QuarantineResult](t, p.dispatch("mysql.quarantine", quarantineParams))
+	if !res.Applied || res.GrantsNote != "" {
+		t.Fatalf("after connecting: %+v", res)
+	}
+	wantQuarantined(t, r.db, dir, guardCandidateKey)
+	var lifted int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND
+		argument REGEXP '^SET .*read_only *= *(OFF|0)'`).Scan(&lifted); err != nil || lifted != 0 {
+		t.Errorf("statements lifting read-only: %d, %v", lifted, err)
 	}
 }
 

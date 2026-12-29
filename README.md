@@ -5770,17 +5770,19 @@ galatnya disambung dengan cara membetulkan akunnya. Penolakan demi keamanan
 (misalnya server sengaja dibuka root, atau master baru belum dipromosikan) dan
 galat lain (MySQL terlalu sibuk, jaringan) tidak diberi cara apa pun. Peringatan
 **Hak akun MySQL master lama** juga dibuka oleh kiriman ulang yang gagal seperti
-ini, berisi cara itu secara utuh, satu per server. Teksnya:
+ini, berisi cara itu secara utuh, satu per server. Peringatan dari kiriman
+yang gagal diawali "Karantina BELUM terpasang: master lama ini mungkin masih
+bisa ditulis." Teksnya:
 
 - Hak kurang: "Akun MySQL agent di server ini (`<akun>`) kurang hak yang dipakai untuk memasang dan menjaga karantina: `<daftar hak>`. `<cara>`"
 - Login ditolak: "MySQL menolak login akun admin yang tersimpan di agent server ini (`<sebab>`). `<cara>`"
-- Perintah ditolak tetapi haknya tidak bisa dibaca: "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apa yang kurang."
+- Perintah ditolak tetapi haknya tidak bisa dibaca: "Hak akses akun MySQL agent di server ini tidak bisa diperiksa (`<sebab>`), jadi belum diketahui apa yang kurang." Disambung: "Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin MySQL yang sudah punya semua hak, lalu tekan Hubungkan MySQL."
 
 Cara untuk hak kurang salah satu dari:
 
 - Server dipin dikarantina dan sudah baca-saja penuh: "Jalankan di server ini: sudo dbpanel agent grant-admin."
 - Server belum baca-saja penuh: "Sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`."
-- Server baca-saja penuh tetapi belum dipin dikarantina: "Server ini masih terkunci baca-saja penuh, jadi MySQL menolak GRANT dan grant-admin belum bisa dipakai; selama itu server ini tidak menerima tulisan aplikasi. Begitu kuncinya tidak terpasang lagi, sebagai root MySQL di server ini jalankan: SET SESSION sql_log_bin = 0; `<perintah GRANT>`."
+- Server baca-saja penuh tetapi belum dipin dikarantina: "Server ini masih terkunci baca-saja penuh. Jangan membuka kuncinya untuk menjalankan GRANT: master baru sudah menerima tulisan, jadi akan ada dua master yang bisa ditulis. Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin MySQL yang sudah punya semua hak, lalu tekan Hubungkan MySQL." Cara ini tidak menyentuh kunci; kiriman karantina berikutnya memakai akun itu.
 
 Cara untuk login ditolak: "Di halaman server ini pada panel, buka Hubungkan ulang di kartu MySQL, isi akun admin MySQL yang bisa masuk, lalu tekan Hubungkan MySQL." Bila server dipin dikarantina, disambung: "Atau jalankan di server ini: sudo dbpanel agent reset-admin (ia menolak bila server ini belum terkunci baca-saja; pakai cara di atas)."
 
