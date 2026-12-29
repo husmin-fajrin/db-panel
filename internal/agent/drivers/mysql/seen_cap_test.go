@@ -214,10 +214,10 @@ func TestLockForPromoteFanOutBounded(t *testing.T) {
 	})
 }
 
-// hugePeer is a fake server whose first packet is a 2 MiB error, and a
-// credential that reaches it: ReadPeer refuses one that asks for no
-// verification before dialling.
-func hugePeer(t *testing.T) proto.PeerCred {
+// hugePeer is a fake server whose first packet is an error with a message of
+// size bytes, and a credential that reaches it: ReadPeer refuses one that
+// asks for no verification before dialling.
+func hugePeer(t *testing.T, size int) proto.PeerCred {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -232,7 +232,7 @@ func hugePeer(t *testing.T) proto.PeerCred {
 			}
 			go func() {
 				defer c.Close()
-				payload := append([]byte{0xff, 0x10, 0x04}, bytes.Repeat([]byte("x"), 2<<20)...)
+				payload := append([]byte{0xff, 0x10, 0x04}, bytes.Repeat([]byte("x"), size)...)
 				n := len(payload)
 				c.Write(append([]byte{byte(n), byte(n >> 8), byte(n >> 16), 0}, payload...))
 			}()
@@ -246,11 +246,21 @@ func hugePeer(t *testing.T) proto.PeerCred {
 		SSLCA: ca, Verify: true}
 }
 
-// TestReadPeerBoundsAnswer (SA-10): a peer that answers with a huge error
+// TestReadPeerBoundsAnswer (SA-10): a peer that answers with a long error
 // message (a squatter at a recorded address) adds at most a few hundred
 // bytes to the read's error, which goes to the logs and the kept event.
 func TestReadPeerBoundsAnswer(t *testing.T) {
-	st := mysql.ReadPeer(context.Background(), hugePeer(t), 5*time.Second)
+	// Under the read limit, so the message arrives whole and only the cut of
+	// the error text bounds it.
+	cred := hugePeer(t, 64<<10)
+	start := time.Now()
+	st := mysql.ReadPeer(context.Background(), cred, 5*time.Second)
+	if took := time.Since(start); took > 6*time.Second {
+		t.Errorf("ReadPeer took %v", took)
+	}
+	if !strings.Contains(st.Err, "xxx") {
+		t.Errorf("Err = %.200q, want the server's message", st.Err)
+	}
 	if st.Reachable {
 		t.Fatal("a fake server was read")
 	}
@@ -264,8 +274,38 @@ func TestReadPeerBoundsAnswer(t *testing.T) {
 // never read whole, so its message never arrives (the driver reports a
 // broken connection).
 func TestReadPeerStopsAtReadLimit(t *testing.T) {
-	st := mysql.ReadPeer(context.Background(), hugePeer(t), 5*time.Second)
+	st := mysql.ReadPeer(context.Background(), hugePeer(t, 2<<20), 5*time.Second)
 	if st.Reachable || !strings.Contains(st.Err, "invalid connection") || strings.Contains(st.Err, "xxx") {
 		t.Errorf("Err = %.80q, want the connection broken by the 256 KiB read limit", st.Err)
+	}
+}
+
+// TestStartLockFileFixNeverFollowsLink (SA-7): the owner and mode of an
+// existing start lock file are fixed on the file that was checked, never
+// on whatever a symlink put at its path in between points to.
+func TestStartLockFileFixNeverFollowsLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dbpanel-start-lock.sql")
+	victim := filepath.Join(dir, "rahasia")
+	if err := os.WriteFile(victim, []byte("rahasia"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(mysql.StartLockContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mysql.SetAfterStartLockOpen(func(p string) {
+		// Swapped for a link to another file after the check.
+		if err := os.Remove(p); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(victim, p); err != nil {
+			t.Error(err)
+		}
+	}))
+	if err := mysql.WriteStartLockFile(path); err != nil {
+		t.Logf("WriteStartLockFile: %v", err)
+	}
+	if fi, err := os.Stat(victim); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("victim after the fix: %v, %v; want mode 0600 untouched", fi, err)
 	}
 }
