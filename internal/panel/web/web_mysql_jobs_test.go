@@ -1723,7 +1723,7 @@ func TestApproveAddExistingTypedNames(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, `x-data="confirmApproval"`, "Ya, buang dan salin dari master", `action="/jobs/`+id+`/approve"`,
 		`data-confirm-action="job_approve:`+id+`" data-confirm-kind="job" data-confirm-id="2" data-confirm-danger="1"`,
-		"Ketik nama database rekap", "Ketik nama database x&lt;y&gt;")
+		"Ketik nama database rekap", "Ketik nama database &#34;x&lt;y&gt;&#34; (nama tidak lazim)")
 	wantNoBody(t, rec, "x<y>")
 	if n := strings.Count(rec.Body.String(), `name="confirm_db[]"`); n != 2 {
 		t.Fatalf("%d confirm_db[] inputs, want 2:\n%s", n, rec.Body.String())
@@ -1964,5 +1964,34 @@ func TestJobStateRefused(t *testing.T) {
 		rec := e.do("GET", "/jobs/"+id+"/state", nil, c)
 		wantCode(t, rec, http.StatusNotFound)
 		wantNoBody(t, rec, `"status"`)
+	}
+}
+
+// TestOddDatabaseNamesShownEscaped (R-127): a name outside the agent's
+// naming rule is escaped and marked where the panel lists it; nothing is
+// refused, and the value a form sends stays the name itself.
+func TestOddDatabaseNamesShownEscaped(t *testing.T) {
+	const odd = "shop\u200b"
+	const shown = `&#34;shop\u200b&#34; (nama tidak lazim)`
+	e, _, _ := newMySQLEnv(t)
+	c := e.cookie()
+	srv := e.pairedOnline(t, "db-utama")
+	e.makeMaster(t, srv, proto.DatabaseInfo{Name: "shop"}, proto.DatabaseInfo{Name: odd}, proto.DatabaseInfo{Name: "gudang_é"})
+
+	for _, path := range []string{"/servers/1", "/masters/1"} {
+		rec := e.do("GET", path, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantBody(t, rec, shown, "gudang_é")
+		wantNoBody(t, rec, odd, `&#34;shop&#34;`)
+	}
+	target := e.pairedOnline(t, "db-replika")
+	rec := e.do("GET", "/masters/1/replicas/new?tujuan="+itoa(target.ID), nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, shown, `value="`+odd+`"`)
+
+	// The dialog that names the databases to let go shows the marked name.
+	body, err := os.ReadFile("../../../web/templates/replica_databases.html")
+	if err != nil || strings.Count(string(body), `data-shown="{{dbName .Name}}"`) != 2 {
+		t.Errorf("replica_databases.html lacks data-shown on its checkboxes (%v)", err)
 	}
 }

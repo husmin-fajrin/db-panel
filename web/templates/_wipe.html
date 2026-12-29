@@ -7,7 +7,7 @@
 <fieldset class="flex flex-col gap-1">
   <legend class="font-semibold">ada di master, disalin ulang</legend>
   <ul class="list-disc ml-6">
-    {{range .OnMaster}}<li>{{.}}<input type="hidden" name="wipe_list[]" value="{{.}}"></li>{{end}}
+    {{range .OnMaster}}<li>{{dbName .}}<input type="hidden" name="wipe_list[]" value="{{.}}"></li>{{end}}
   </ul>
 </fieldset>
 {{end}}
@@ -16,7 +16,7 @@
   <legend class="font-semibold text-error">hanya di replika, isinya hilang permanen</legend>
   <p>Master tidak punya database ini, jadi isinya tidak bisa disalin ulang. Centang setiap database untuk mengakui bahwa isinya hilang permanen.</p>
   {{range .ReplicaOnly}}
-  <label class="label justify-start gap-2"><input type="hidden" name="wipe_list[]" value="{{.}}"><input type="checkbox" name="wipe_only[]" value="{{.}}" class="checkbox checkbox-sm" required> <span>{{.}}</span></label>
+  <label class="label justify-start gap-2"><input type="hidden" name="wipe_list[]" value="{{.}}"><input type="checkbox" name="wipe_only[]" value="{{.}}" class="checkbox checkbox-sm" required> <span>{{dbName .}}</span></label>
   {{end}}
 </fieldset>
 {{end}}

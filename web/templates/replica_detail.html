@@ -51,7 +51,7 @@
         <tbody>
           <tr><th class="w-44">Status</th><td>{{template "status-badge" .Replica.State}}</td></tr>
           <tr><th>Master</th><td><a class="link whitespace-nowrap" href="/masters/{{.Master.ID}}">{{.Master.Name}}</a></td></tr>
-          <tr><th>Database yang diikuti</th><td>{{if .Replica.Databases}}{{range $i, $d := .Replica.Databases}}{{if $i}}, {{end}}{{$d}}{{end}}{{else}}semua{{end}}</td></tr>
+          <tr><th>Database yang diikuti</th><td>{{if .Replica.Databases}}{{range $i, $d := .Replica.Databases}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{else}}semua{{end}}</td></tr>
           <tr><th>Ketertinggalan</th><td class="mono">{{or .Status.Lag "-"}}</td></tr>
           {{with .Health}}{{with .Snap}}{{with .Replica}}
           <tr><th>GTID diterima</th><td><code class="break-all text-xs">{{or .RetrievedGTID "-"}}</code></td></tr>

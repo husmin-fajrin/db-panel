@@ -12,7 +12,7 @@
     <thead><tr><th>Dari host</th><th>Akun</th><th>Database</th><th class="text-right">Jumlah</th></tr></thead>
     <tbody>
       {{range .Rows}}
-      <tr class="align-top"><td class="mono text-xs whitespace-nowrap">{{.Host}}</td><td><span class="whitespace-nowrap">{{.User}}</span>{{if or (eq .Kind "x") (eq .Kind "lain") .AdminAccount .LocalAdmin}}<div class="mt-1 flex flex-wrap gap-1">{{if eq .Kind "x"}}{{template "badge" (badgeOf "info" "X Protocol")}}{{end}}{{if eq .Kind "lain"}}{{template "badge" (badgeOf "warning" "jenis koneksi tidak dikenal")}}{{end}}{{if .AdminAccount}}{{template "badge" (badgeOf "warning" "akun admin panel")}}{{end}}{{if .LocalAdmin}}{{template "badge" (badgeOf "warning" "sesi akun admin dari server ini")}}{{end}}</div>{{end}}</td><td>{{or .DB "-"}}</td><td class="mono text-right">{{.Count}}</td></tr>
+      <tr class="align-top"><td class="mono text-xs whitespace-nowrap">{{.Host}}</td><td><span class="whitespace-nowrap">{{.User}}</span>{{if or (eq .Kind "x") (eq .Kind "lain") .AdminAccount .LocalAdmin}}<div class="mt-1 flex flex-wrap gap-1">{{if eq .Kind "x"}}{{template "badge" (badgeOf "info" "X Protocol")}}{{end}}{{if eq .Kind "lain"}}{{template "badge" (badgeOf "warning" "jenis koneksi tidak dikenal")}}{{end}}{{if .AdminAccount}}{{template "badge" (badgeOf "warning" "akun admin panel")}}{{end}}{{if .LocalAdmin}}{{template "badge" (badgeOf "warning" "sesi akun admin dari server ini")}}{{end}}</div>{{end}}</td><td>{{if .DB}}{{dbName .DB}}{{else}}-{{end}}</td><td class="mono text-right">{{.Count}}</td></tr>
       {{end}}
     </tbody>
   </table>

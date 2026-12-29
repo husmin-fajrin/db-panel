@@ -329,12 +329,15 @@ func TestResyncModalGroups(t *testing.T) {
 		strings.Contains(first, "wipe_only[]") {
 		t.Errorf("group %q = %s", onMaster, first)
 	}
+	shownResync := map[string]string{"laporan": "laporan", "A": "A", "my db": "&#34;my db&#34; (nama tidak lazim)",
+		"x&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;": `&#34;x\&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&#34; (nama tidak lazim)`}
 	// Exact comparison: A is not the master's a.
 	for _, name := range []string{"laporan", "A", "my db", "x&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"} {
 		raw := name
 		if !strings.Contains(second, `name="wipe_list[]" value="`+raw+`"`) ||
 			!regexp.MustCompile(`<input type="checkbox" name="wipe_only\[\]" value="`+regexp.QuoteMeta(raw)+`"[^>]* required>`).MatchString(second) ||
-			!strings.Contains(second, "<span>"+raw+"</span>") {
+			// A name outside the agent's rule is shown escaped and marked.
+			!strings.Contains(second, "<span>"+shownResync[name]+"</span>") {
 			t.Errorf("group %q lacks %q with its hidden wipe_list[] and required wipe_only[]:\n%s", replicaOnly, name, second)
 		}
 	}

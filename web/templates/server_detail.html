@@ -267,7 +267,7 @@
     <thead><tr><th>Database</th><th>Ukuran</th><th>Tabel</th></tr></thead>
     <tbody>
       {{range .Inventory.Databases}}
-      <tr><td class="break-all">{{.Name}}</td><td class="mono whitespace-nowrap">{{fmtBytes .Bytes}}</td><td class="mono">{{.Tables}}</td></tr>
+      <tr><td class="break-all">{{dbName .Name}}</td><td class="mono whitespace-nowrap">{{fmtBytes .Bytes}}</td><td class="mono">{{.Tables}}</td></tr>
       {{end}}
     </tbody>
   </table>
@@ -493,7 +493,7 @@
         <table class="table table-sm">
           <thead><tr><th>Tabel</th><th>Baris</th></tr></thead>
           <tbody>
-            {{range .Tables}}<tr><td class="mono break-all">{{.Schema}}.{{.Table}}</td><td class="mono">{{.Rows}}</td></tr>{{end}}
+            {{range .Tables}}<tr><td class="mono break-all">{{dbName .Schema}}.{{.Table}}</td><td class="mono">{{.Rows}}</td></tr>{{end}}
           </tbody>
         </table>
       </div>

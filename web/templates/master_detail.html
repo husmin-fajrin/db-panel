@@ -75,7 +75,7 @@
           <tr>
             <td><a class="link font-semibold whitespace-nowrap" href="/replicas/{{.ServerID}}">{{.ServerName}}</a>{{if .Unverified}}<div class="text-xs text-warning-text">Sambungan replikasi belum diverifikasi</div>{{end}}</td>
             <td>{{template "status-badge" .State}}</td>
-            <td>{{if .Databases}}{{range $i, $d := .Databases}}{{if $i}}, {{end}}{{$d}}{{end}}{{else}}semua{{end}}</td>
+            <td>{{if .Databases}}{{range $i, $d := .Databases}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{else}}semua{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -191,7 +191,7 @@
         <thead><tr><th>Nama</th><th>Ukuran</th><th>Tabel</th></tr></thead>
         <tbody>
           {{range .Inventory.Databases}}
-          <tr><td class="break-all">{{.Name}}</td><td class="mono whitespace-nowrap">{{fmtBytes .Bytes}}</td><td class="mono">{{.Tables}}</td></tr>
+          <tr><td class="break-all">{{dbName .Name}}</td><td class="mono whitespace-nowrap">{{fmtBytes .Bytes}}</td><td class="mono">{{.Tables}}</td></tr>
           {{end}}
         </tbody>
       </table>

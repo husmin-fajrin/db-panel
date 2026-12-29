@@ -188,6 +188,7 @@ type Renderer struct {
 }
 
 var templateFuncs = template.FuncMap{
+	"dbName":  dbName,
 	"fmtTime": fmtTime,
 	// fmtDateTime is the audit page's date: dd-mm-yyyy HH:MM.
 	"fmtDateTime": fmtDateTime,

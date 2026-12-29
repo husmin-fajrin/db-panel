@@ -587,7 +587,7 @@ func missingText(c orchestrator.Candidate) string {
 	if len(c.MissingDatabases) == 0 {
 		return "database yang tidak diikutinya"
 	}
-	return strings.Join(c.MissingDatabases, ", ")
+	return strings.Join(dbNames(c.MissingDatabases), ", ")
 }
 
 // newPromotePage builds the screen from the consideration data; choice is

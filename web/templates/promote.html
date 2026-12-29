@@ -151,7 +151,7 @@
               <td>{{if .Status}}{{template "badge" (badgeOf .StatusTone .Status)}}{{else}}-{{end}}</td>
               <td class="mono whitespace-nowrap">{{.Lag}}</td>
               <td>{{.Position}}{{with .Backlog}}<div class="help mt-1">{{.}}</div>{{end}}{{with .OwnNote}}<div class="help mt-1 text-warning">{{.}}</div>{{end}}{{with .LinkNote}}<div class="help mt-1 text-warning" data-link-refused>{{.}}</div>{{end}}</td>
-              <td>{{if .Partial}}{{if .MissingDatabases}}sebagian: tidak ada {{range $i, $d := .MissingDatabases}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}{{else}}sebagian (saat ini mencakup semua database master){{end}}{{else}}semua database{{end}}</td>
+              <td>{{if .Partial}}{{if .MissingDatabases}}sebagian: tidak ada {{range $i, $d := .MissingDatabases}}{{if $i}}, {{end}}<code>{{dbName $d}}</code>{{end}}{{else}}sebagian (saat ini mencakup semua database master){{end}}{{else}}semua database{{end}}</td>
               <td>{{.Freshness}}</td>
               <td class="min-w-28">{{with .NotSelectable}}<span class="text-warning-text">Tidak: {{.}}</span>{{else}}<span class="text-success-text">Ya</span>{{end}}</td>
             </tr>
@@ -170,7 +170,7 @@
       {{range .Rows}}{{if and .Selectable .Partial}}
       <div role="alert" class="banner banner-error mb-0{{if not .Checked}} hidden{{end}}" data-promote-box="{{.ServerID}}">{{template "banner-icon" "error"}}
         <div class="flex min-w-0 flex-1 flex-col items-start gap-2">
-        <p>Database berikut tidak akan ada di master baru: {{if .MissingDatabases}}{{range $i, $d := .MissingDatabases}}{{if $i}}, {{end}}{{$d}}{{end}}{{else}}database master yang nanti tidak diikuti {{.Name}}{{end}}; data itu tetap utuh di master lama yang dikarantina dan bisa diamankan dari sana.</p>
+        <p>Database berikut tidak akan ada di master baru: {{if .MissingDatabases}}{{range $i, $d := .MissingDatabases}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{else}}database master yang nanti tidak diikuti {{.Name}}{{end}}; data itu tetap utuh di master lama yang dikarantina dan bisa diamankan dari sana.</p>
         <label class="flex items-start gap-2">
           <input type="checkbox" class="checkbox checkbox-sm" name="accept_partial" value="{{.ServerID}}"{{if .AcceptPartial}} checked{{end}}>
           <span>Saya setuju {{.Name}} menjadi master baru tanpa database tersebut.</span>

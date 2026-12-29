@@ -626,6 +626,12 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
 
 ### Buat replika
 
+- **Nama database yang tidak lazim:** nama di luar aturan agent (huruf, angka,
+  `_`, `$` dan `-`, paling panjang 64 karakter) ditampilkan di daftar dan
+  dialog diapit tanda kutip, karakter di luar ASCII ditulis sebagai kode
+  (misalnya `\u200b`), dan diberi tanda "(nama tidak lazim)", supaya tidak
+  terlihat sama dengan nama lain. Hanya tampilannya; namanya tidak ditolak di
+  sini.
 - **Kata sandi panel:** tombol **Buat replika** di form dan tombol **Tambah
   database** di halaman database replika meminta kata sandi panel Anda
   setiap kali, sama seperti **Bangun ulang sebagai replika**. Tanpa kata
@@ -1556,6 +1562,15 @@ dirinya, seperti penjaga. Kunci `lock-master` tidak
 pernah disentuh keduanya. Bila pemeriksaan agent jatuh tepat di antara
 langkah `unlock-master` (MySQL dibuka, lalu berkas kunci dihapus), MySQL
 bisa terkunci lagi; jalankan `unlock-master` sekali lagi.
+
+Pemberitahuan **Batas waktu kunci promote** menyebut sebab dari agent:
+"Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena
+sebab yang disebut agent di bawah ini (kandidat promote: <host:port>);
+aplikasi belum bisa menulis. Pesan dari agent: <sebab>." Bila sebabnya tidak
+sampai ke panel: "... tetap dikunci karena kandidat <host:port> atau replika
+lain belum bisa dipastikan; aplikasi belum bisa menulis." Penjaga juga
+menahan kunci karena replika lain di daftarnya, jadi periksa server yang
+disebut pesan itu, bukan hanya kandidat.
 
 Kandidat membuka tulis pertama kali hanya sesudah membaca kunci sewa master
 lama bebas; master lama hanya membuka dirinya sendiri lewat sesi yang
@@ -5453,8 +5468,14 @@ sempat bisa ditulis**):
    terakhir menemukan 1 transaksi yang tidak sampai ke master baru; data
    itu akan hilang dari server ini. Berkas yang sudah diamankan tidak ikut
    dihapus.", atau bahwa data tertinggal belum diperiksa, atau bahwa server
-   itu sempat bisa ditulis sesudah pemeriksaan terakhir. Ketik kata sandi
-   untuk melanjutkan.
+   itu sempat bisa ditulis sesudah pemeriksaan terakhir. Dalam keadaan yang
+   terakhir itu, bila pemeriksaan tadi menemukan transaksi, ditambah
+   "Pemeriksaan sebelumnya sudah menemukan <N> transaksi yang tidak sampai ke
+   master baru; data itu akan hilang dari server ini. Berkas yang sudah
+   diamankan tidak ikut dihapus." (dialog **Hapus server**: "Pemeriksaan
+   sebelumnya sudah menemukan <N> transaksi di <server> yang tidak sampai ke
+   master baru; setelah server ini dihapus dari panel, data itu tidak bisa
+   diamankan lagi lewat panel."). Ketik kata sandi untuk melanjutkan.
 3. Bila pekerjaan lalu menunggu persetujuan (misalnya "database berikut di
    master lama ini akan dihapus lalu disalin ulang dari master baru:
    <nama>"), tekan **Setujui**. Dialognya menampilkan peringatan yang sama.

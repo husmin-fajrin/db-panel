@@ -26,7 +26,7 @@
         <tbody>
           {{range .Databases}}
           <tr>
-            <td class="break-all">{{.Name}}</td>
+            <td class="break-all">{{dbName .Name}}</td>
             <td>{{if .OnMaster}}<span class="mono whitespace-nowrap">{{fmtBytes .Bytes}}</span>{{else}}<span class="text-warning-text">tidak ada lagi di master</span>{{end}}</td>
             <td>{{if .Followed}}{{template "badge" (badgeOf "success" "Diikuti")}}{{else}}{{template "badge" (badgeOf "neutral" "Tidak diikuti")}}{{end}}</td>
           </tr>
@@ -49,8 +49,8 @@
       <legend class="fieldset-legend">Database yang ditambahkan</legend>
       {{range .Unfollowed}}
       <label class="label">
-        <input type="checkbox" class="checkbox checkbox-sm" name="databases" value="{{.Name}}">
-        <span>{{.Name}}</span> <span class="help mono">{{fmtBytes .Bytes}}</span>
+        <input type="checkbox" class="checkbox checkbox-sm" name="databases" value="{{.Name}}" data-shown="{{dbName .Name}}">
+        <span>{{dbName .Name}}</span> <span class="help mono">{{fmtBytes .Bytes}}</span>
       </label>
       {{end}}
     </fieldset>
@@ -84,8 +84,8 @@
       <legend class="fieldset-legend">Database yang dilepas</legend>
       {{range .Followed}}
       <label class="label">
-        <input type="checkbox" class="checkbox checkbox-sm" name="databases" value="{{.Name}}">
-        <span>{{.Name}}</span>{{if .OnMaster}} <span class="help mono">{{fmtBytes .Bytes}}</span>{{end}}
+        <input type="checkbox" class="checkbox checkbox-sm" name="databases" value="{{.Name}}" data-shown="{{dbName .Name}}">
+        <span>{{dbName .Name}}</span>{{if .OnMaster}} <span class="help mono">{{fmtBytes .Bytes}}</span>{{end}}
       </label>
       {{end}}
       <p class="label whitespace-normal">Minimal satu database harus tetap diikuti.</p>

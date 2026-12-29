@@ -412,7 +412,7 @@
       error: "",
       confirm() {
         const form = this.$refs.form;
-        const dipilih = Array.from(form.querySelectorAll('input[name="databases"]:checked'), (el) => el.value);
+        const dipilih = Array.from(form.querySelectorAll('input[name="databases"]:checked'), (el) => el.dataset.shown || el.value);
         if (dipilih.length === 0) {
           this.error = "Pilih minimal satu database.";
           return;

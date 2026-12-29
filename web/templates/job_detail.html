@@ -55,14 +55,14 @@
               {{with .WipeNames}}
               <p class="py-1">Semua {{len .}} database yang dihapus:</p>
               <ul class="max-h-60 overflow-y-auto rounded border border-base-300 p-2 text-sm">
-                {{range .}}<li class="mono break-all">{{.}}</li>{{end}}
+                {{range .}}<li class="mono break-all">{{dbName .}}</li>{{end}}
               </ul>
               {{end}}
               {{if .TypeDatabases}}
               {{with .Waiting}}<p class="py-2 whitespace-pre-line">{{.Message}}</p>{{end}}
               {{range .TypeDatabases}}
               <label class="fieldset">
-                <span class="fieldset-legend break-all">Ketik nama database {{.}}</span>
+                <span class="fieldset-legend break-all">Ketik nama database {{dbName .}}</span>
                 <input type="text" name="confirm_db[]" form="form-setujui" class="input w-full" autocomplete="off" required>
               </label>
               {{end}}
@@ -175,7 +175,7 @@
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
         {{with .Master}}<dt class="text-muted">Master</dt><dd class="min-w-0 break-words"><a class="link" href="/masters/{{.ID}}">{{.Name}}</a></dd>{{end}}
         {{with .Changed}}<dt class="text-muted">{{if eq $.Job.Kind "add_databases"}}Database ditambahkan{{else}}Database dilepas{{end}}</dt><dd class="min-w-0 break-words">{{range $i, $d := .}}{{if $i}}, {{end}}{{$d}}{{end}}{{if $.DropData}} (datanya dihapus di replika){{end}}</dd>{{end}}
-        {{if eq .Job.Kind "create_replica"}}<dt class="text-muted">Database</dt><dd class="min-w-0 break-words">{{if .Databases}}{{range $i, $d := .Databases}}{{if $i}}, {{end}}{{$d}}{{end}}{{else}}semua{{end}}</dd>{{end}}
+        {{if eq .Job.Kind "create_replica"}}<dt class="text-muted">Database</dt><dd class="min-w-0 break-words">{{if .Databases}}{{range $i, $d := .Databases}}{{if $i}}, {{end}}{{dbName $d}}{{end}}{{else}}semua{{end}}</dd>{{end}}
         <dt class="text-muted">Dibuat</dt><dd class="mono text-xs leading-5">{{fmtTime .Job.CreatedAt}}</dd>
         <dt class="text-muted">Selesai</dt><dd class="mono text-xs leading-5">{{fmtTime .Job.FinishedAt}}</dd>
       </dl>

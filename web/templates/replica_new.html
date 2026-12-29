@@ -82,7 +82,7 @@
       {{range .Databases}}
       <label class="label">
         <input type="checkbox" class="checkbox checkbox-sm" name="databases" value="{{.Name}}"{{if .Checked}} checked{{end}}>
-        <span>{{.Name}}</span> <span class="text-base-content/60">{{fmtBytes .Bytes}}</span>
+        <span>{{dbName .Name}}</span> <span class="text-base-content/60">{{fmtBytes .Bytes}}</span>
       </label>
       {{end}}
       <p class="label">Bila semua dicentang, database yang nanti dibuat di master ikut direplikasi juga.</p>
