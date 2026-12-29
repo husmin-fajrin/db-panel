@@ -161,9 +161,9 @@ const textDataIdentity = "Panel melihat (%s) MySQL di master ini melapor dengan 
 
 // textDataBack is P972: the alert's message after a lower number.
 const textDataBack = "Nomor transaksi tertinggi milik master ini turun: panel mencatat %d pada %s, lalu master " +
-	"melaporkan %d pada %s. Biasanya ini berarti datanya dikembalikan ke keadaan yang lebih lama (riwayat " +
-	"transaksi MySQL yang direset juga menghasilkan ini). Angka yang naik lagi sesudahnya tidak mengembalikan " +
-	"transaksi yang hilang. "
+	"melaporkan %d pada %s. Biasanya ini berarti datanya dikembalikan ke keadaan yang lebih lama; riwayat " +
+	"transaksi MySQL yang direset, atau transaksi terakhir yang hilang saat server mati mendadak, juga bisa " +
+	"menghasilkan ini. Angka yang naik lagi sesudahnya tidak mengembalikan transaksi yang hilang. "
 
 // textDataRepair is P973, what P971 and P972 end with.
 const textDataRepair = "Periksa setiap replika master ini: replika yang tetap jalan bisa menyimpan data yang " +

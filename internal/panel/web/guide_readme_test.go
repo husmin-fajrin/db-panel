@@ -795,6 +795,8 @@ func TestGuideHeldAlertSentenceIsTrue(t *testing.T) {
 // its %s, %d and %v placeholders are cut out) must stand in the README, so a
 // reworded text in the code cannot leave an old quote behind.
 var quotedTexts = map[string][]string{
+	"../monitor/master_data.go": {"textDataIdentity", "textDataBack", "textDataRepair", "textDataRecorded",
+		"textDataNotMaster"},
 	"../monitor/version.go": {"TextVersionUntested", "TextVersionAccept", "TextVersionUnconfirmed", "TextVersionNotSaved",
 		"TextVersionChanged", "TextVersionFork", "TextVersionChangedFork", "TextVersionMarkUnconfirmed"},
 	"../../agent/drivers/mysql/install.go": {"textNoRepository", "textAnotherSeries"},

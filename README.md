@@ -675,6 +675,55 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
   **Pasang sertifikat MySQL** di halaman server master agar alamat baru
   ikut tercantum.
 
+#### Peringatan data master berubah atau mundur
+
+Siapkan master, dan promote yang selesai, mencatat identitas MySQL master
+(`server_uuid`) dan nomor transaksi tertinggi milik master itu. Pada topologi
+yang sudah ada sebelum catatan ini, laporan pertama dari master menjadi
+catatannya. Bila laporan master sesudahnya membawa identitas lain, atau nomor
+yang lebih kecil, panel membuka peringatan **Data master berubah atau mundur**
+(di Telegram: "data master berubah atau mundur"), peringatan Kritis yang tidak
+bisa dibungkam dengan Jangan ganggu. Panel tidak menolak atau mengubah apa pun
+di server mana pun. Peringatan itu tetap terbuka juga bila laporan berikutnya
+kembali tampak biasa (nomornya naik lagi dengan sendirinya); ia tertutup hanya
+bila Siapkan master dijalankan lagi di master itu, atau promote mengganti
+masternya.
+
+**Peringatan ini bisa terlewat.** Panel hanya melihat data yang mundur bila
+ada laporan yang tiba sebelum master menulis sebanyak transaksi yang hilang.
+Jadi tidak adanya peringatan ini tidak membuktikan apa pun. Laporan dalam
+setengah menit pertama sesudah Siapkan master atau promote juga tidak dinilai.
+
+Bila identitasnya berubah: "Panel melihat (<waktu>) MySQL di master ini
+melapor dengan identitas (server_uuid) yang lain daripada yang dicatat panel
+pada <waktu catatan>. Ini terjadi bila folder datanya diganti atau dibuat
+ulang, jadi replika mungkin mengikuti data yang tidak lagi dimiliki master
+ini. Berkas identitas (auto.cnf) yang terhapus saja tidak menghilangkan data,
+jadi peringatan ini bukan bukti bahwa ada data yang hilang."
+
+Bila nomornya turun: "Nomor transaksi tertinggi milik master ini turun: panel
+mencatat <nomor lama> pada <waktu catatan>, lalu master melaporkan <nomor
+baru> pada <waktu>. Biasanya ini berarti datanya dikembalikan ke keadaan yang
+lebih lama; riwayat transaksi MySQL yang direset, atau transaksi terakhir yang
+hilang saat server mati mendadak, juga bisa menghasilkan ini. Angka yang naik
+lagi sesudahnya tidak mengembalikan transaksi yang hilang."
+
+Keduanya diakhiri dengan: "Periksa setiap replika master ini: replika yang
+tetap jalan bisa menyimpan data yang berbeda tanpa error apa pun, jadi
+replikasi yang berjalan bukan bukti datanya sama. Perbaikan yang aman untuk
+tiap replika adalah Resync ulang di halaman replikanya. Resync ulang membuang
+data replika itu, termasuk transaksi yang hanya ada di sana; bila transaksi
+itu masih diperlukan, selamatkan dulu. Sesudah semua replika selesai, jalankan
+Siapkan master lagi (tombol Siapkan sebagai master di halaman server master
+ini; bila tidak langsung terlihat, ada di Tindakan lanjutan) untuk menutup
+peringatan ini. Bila Resync ulang ditolak karena master belum siap, jalankan
+Siapkan master lebih dulu; peringatan ini lalu tertutup, tetapi replikanya
+tetap harus di-Resync ulang."
+
+Saat tertutup, sebabnya "Siapkan master sudah dijalankan lagi dan panel
+mencatat ulang data master ini; itu tidak membuktikan data replikanya sudah
+sama" atau "server ini bukan master lagi di panel".
+
 ### Buat replika
 
 - **Nama database yang tidak lazim:** nama di luar aturan agent (huruf, angka,
@@ -2239,7 +2288,7 @@ tumbang, disk kritis, kunci replika terlepas, promote selesai sebagian,
 batas waktu kunci promote, master lama dikarantina, master lama terbuka
 kembali, master tidak dipin,
 kunci promote master dipertahankan, agent tidak masuk ke MySQL, agent
-tersambung ke MySQL lain, hak akun MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
+tersambung ke MySQL lain, data master berubah atau mundur, hak akun MySQL master lama, dan empat peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
 waktunya, jumlah peringatan yang terbuka antara waktu itu, dan daftarnya
