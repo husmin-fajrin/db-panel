@@ -1731,3 +1731,27 @@ func TestOldMasterBoxShowsLastAttempt(t *testing.T) {
 		t.Fatalf("T18 of an attempt yesterday lacks its date")
 	}
 }
+
+// TestLateStartKeepsKnownTransactions (A5a:295): a check that found N
+// transactions, then a late start: the form and the delete dialog say both.
+func TestLateStartKeepsKnownTransactions(t *testing.T) {
+	e, f, topo := promotedEnv(t)
+	c := e.cookie()
+	if err := e.st.SetCutoverPending(topo.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	f.setConnections(1)
+	setLeftover(t, e, topo, threeLeftover())
+	if _, err := e.st.OpenAlert(store.Alert{Kind: monitor.KindMasterStartLate, ServerID: 1, OpenedAt: time.Now().Add(time.Minute),
+		Message: "master lama sempat bisa ditulis saat menyala; jalankan Periksa data tertinggal"}); err != nil {
+		t.Fatal(err)
+	}
+	const warn = "MySQL db-master sempat bisa ditulis saat menyala setelah Periksa data tertinggal terakhir"
+	n := threeLeftover().Transactions
+	rec := e.do("GET", "/masters/2/replicas/new?bangun-ulang=1", nil, c)
+	wantBody(t, rec, warn, fmt.Sprintf("Pemeriksaan sebelumnya sudah menemukan %d transaksi yang tidak sampai ke master baru; "+
+		"data itu akan hilang dari server ini.", n))
+	rec = e.do("GET", "/servers/1", nil, c)
+	wantBody(t, rec, "<li>"+warn, fmt.Sprintf("<li>Pemeriksaan sebelumnya sudah menemukan %d transaksi di db-master yang tidak "+
+		"sampai ke master baru; setelah server ini dihapus dari panel, data itu tidak bisa diamankan lagi lewat panel.", n))
+}

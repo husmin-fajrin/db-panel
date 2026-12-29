@@ -715,6 +715,13 @@ func deleteWarnings(srv store.Server, box *oldMasterBox, sf *salvageFiles, lockH
 		case box.StartLate:
 			out = append(out, startLateWarning(srv)+": setelah server ini dihapus dari panel, tulisan itu tidak bisa "+
 				"diperiksa atau diamankan lagi lewat panel.")
+			// What an earlier check found stands beside it (A5a:295).
+			if c := box.Leftover; c != nil && c.Transactions > 0 {
+				// P940.
+				out = append(out, fmt.Sprintf("Pemeriksaan sebelumnya sudah menemukan %d transaksi di %s yang tidak sampai ke "+
+					"master baru; setelah server ini dihapus dari panel, data itu tidak bisa diamankan lagi lewat panel.",
+					c.Transactions, srv.Name))
+			}
 		case box.Leftover == nil:
 			out = append(out, fmt.Sprintf("Data tertinggal di %s belum diperiksa: setelah server ini dihapus dari panel, "+
 				"transaksi yang tidak sampai ke master baru tidak bisa diperiksa atau diamankan lagi lewat panel.", srv.Name))
@@ -1224,6 +1231,12 @@ func (a *app) leftoverWarnings(srv store.Server) ([]string, error) {
 	case a.startLateOpen(srv.ID):
 		out = append(out, startLateWarning(srv)+": transaksi yang tidak sampai ke master baru akan "+
 			"hilang dari server ini. Jalankan Periksa data tertinggal (dan Amankan bila ada) di halaman server ini dulu.")
+		if checked && check.Transactions > 0 {
+			// P939.
+			out = append(out, fmt.Sprintf("Pemeriksaan sebelumnya sudah menemukan %d transaksi yang tidak sampai ke "+
+				"master baru; data itu akan hilang dari server ini. Berkas yang sudah diamankan tidak ikut dihapus.",
+				check.Transactions))
+		}
 	case !checked:
 		out = append(out, "Data tertinggal belum diperiksa: transaksi yang tidak sampai ke master baru "+
 			"akan hilang dari server ini. Jalankan Periksa data tertinggal (dan Amankan bila ada) di halaman server ini dulu bila ragu.")
