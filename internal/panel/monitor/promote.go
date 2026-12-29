@@ -411,6 +411,9 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	if ev.Type != proto.EventQuarantined && ev.Type != proto.EventLockExpired {
 		return false
 	}
+	if !m.senderFits(serverID, ev.Type) {
+		return true
+	}
 	// A kept lock's event too large or unreadable to judge still says the
 	// lock expired: the generic kept notice opens (SP-9).
 	keptAnyway := func() {
@@ -774,6 +777,9 @@ func (m *Monitor) closeAlertOKLocked(serverID int64, kind, reason string, ups []
 func (m *Monitor) handleStartEvent(serverID int64, ev proto.Event) bool {
 	if ev.Type != proto.EventQuarantineStart && ev.Type != proto.EventQuarantineStartFailed {
 		return false
+	}
+	if !m.senderFits(serverID, ev.Type) {
+		return true
 	}
 	// A report too large or unreadable to judge is taken as the worst it
 	// could say (SP-9): a failed start, or a late one (whose remedy,
