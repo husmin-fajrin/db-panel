@@ -505,3 +505,28 @@ func TestTLSFailedFirstPersistRestored(t *testing.T) {
 		t.Errorf("after a restart MySQL serves %s, want %s", got, before)
 	}
 }
+
+// TestTLSPanelPathsHeldBeforeInstall (T7 R1): MySQL already holds the panel's
+// paths while others are in force (a failed install under older code left
+// them), so a failed install that puts everything back as it found it has
+// still not shown what a restart uses: P897, not "unchanged".
+func TestTLSPanelPathsHeldBeforeInstall(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	tlsCheckUser(t, db)
+	ca := am2NewCA(t)
+	panelCA := filepath.Join(mysql.TLSDir(inst.Host().Layout()), "mysql-ca.crt")
+	execAll(t, db, "SET PERSIST_ONLY ssl_ca = '"+panelCA+"'")
+	if err := os.Mkdir(filepath.Join(inst.DataDir, "mysqld-auto.cnf.backup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	r := dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(certPEM, ca, "127.0.0.1"))
+	if r.OK {
+		t.Fatal("install succeeded without saving the settings")
+	}
+	if r.Error.Unchanged || !strings.Contains(r.Error.Message, "belum terbukti kembali seperti semula") ||
+		!strings.Contains(r.Error.Message, "sudah menyimpan berkas sertifikat panel") {
+		t.Errorf("error = %+v", r.Error)
+	}
+}

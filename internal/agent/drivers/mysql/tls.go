@@ -629,6 +629,24 @@ func restoreTLSSettings(ctx context.Context, db *sql.DB, before tlsSettings) err
 	return nil
 }
 
+// panelPathsHeld says whether MySQL already held or stored one of the panel's
+// paths (installed) while another value was in force before the install: a
+// failed install under older code leaves that, and putting everything back as
+// it was does not mend it.
+func panelPathsHeld(before tlsSettings, installed tlsVars) error {
+	g := before.global
+	for name, v := range map[string][2]sql.NullString{
+		"ssl_ca": {g.ca, installed.ca}, "ssl_cert": {g.cert, installed.cert}, "ssl_key": {g.key, installed.key},
+	} {
+		inForce, panel := v[0], v[1].String
+		if (before.held[name] == panel || before.stored[name] == panel) && panel != "" && inForce.String != panel {
+			// P950.
+			return errors.New("sebelum pemasangan ini pun MySQL sudah menyimpan berkas sertifikat panel yang tidak sedang dipakainya")
+		}
+	}
+	return nil
+}
+
 // rotation is the renames of one install, undone in reverse on failure.
 type rotation struct {
 	d    *tlsFiles
@@ -1091,6 +1109,9 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, befor
 	}
 	// The saved settings, also when something above failed.
 	notRestored := restoreTLSSettings(ctx, db, before)
+	if notRestored == nil {
+		notRestored = panelPathsHeld(before, installed)
+	}
 	said := func(err error) error {
 		if notRestored == nil {
 			return err
@@ -1099,8 +1120,8 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, befor
 		return certMovedError{fmt.Errorf(textTLSSettingsNotRestored+". %w", notRestored.Error(), err)}
 	}
 	if len(problems) > 0 {
-		return certMovedError{fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
-			cause, strings.Join(problems, "; "))}
+		return certMovedError{said(fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
+			cause, strings.Join(problems, "; ")))}
 	}
 	if unsaved, err := tlsUnsaved(ctx, db, l); unsaved || err != nil {
 		// What is back may be the certificate an earlier attempt kept:
