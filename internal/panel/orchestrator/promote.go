@@ -1017,8 +1017,9 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 	}
 	jr.st.PastPoint = true
 	jr.st.ContinueChosen = false
-	jr.save()
 	writable := jr.r.now()
+	jr.st.NewMasterUUID, jr.st.NewMasterGTID, jr.st.NewMasterReadAt = res.ServerUUID, res.GTIDExecuted, &writable
+	jr.save()
 	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) {
 		p.NewMasterGTID = res.GTIDExecuted
 		if p.WritableAt == nil {
@@ -1137,7 +1138,14 @@ func (jr *jobRun) promoteSwap(ctx context.Context, _ bool) (outcome, error) {
 	}
 	// The address is recorded as the job's (K25): the master page names
 	// it, not a user, as the author of the address replicas follow.
-	if err := jr.r.d.Store.SwapMaster(jr.job.TopologyID, jr.master(), jr.candidate(), host, port, "job:"+jr.job.ID, jr.r.now()); err != nil {
+	// The new master's data record replaces the old one's with the swap, so
+	// no report of one is ever compared with the other's. Without the
+	// promote's answer there is none, and its next report is the baseline.
+	var data *store.MasterData
+	if jr.st.NewMasterReadAt != nil {
+		data = monitor.MasterSeed(jr.st.NewMasterUUID, jr.st.NewMasterGTID, *jr.st.NewMasterReadAt)
+	}
+	if err := jr.r.d.Store.SwapMaster(jr.job.TopologyID, jr.master(), jr.candidate(), host, port, "job:"+jr.job.ID, jr.r.now(), data); err != nil {
 		return outcome{}, err
 	}
 	// The new master is no replica any more: its own account goes.

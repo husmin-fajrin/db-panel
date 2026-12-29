@@ -59,6 +59,8 @@ var alertKindLabels = map[string]string{
 	monitor.KindStartLogUnwatched: "Log error MySQL master lama tidak terpantau",
 	// P958.
 	monitor.KindMySQLOtherInstance: "Agent tersambung ke MySQL lain",
+	// P970.
+	monitor.KindMasterDataChanged: "Data master berubah atau mundur",
 }
 
 func alertKindLabel(kind string) string {

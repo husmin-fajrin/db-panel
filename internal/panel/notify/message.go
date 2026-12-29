@@ -50,6 +50,7 @@ var critKinds = map[string]bool{
 	monitor.KindMasterStartBlocked:   true,
 	monitor.KindMasterLockKept:       true,
 	monitor.KindMasterReturned:       true,
+	monitor.KindMasterDataChanged:    true, // divergent data, silent at the replicas
 }
 
 // infoKinds only inform: nothing is wrong (spec 5.14, "Info").
@@ -105,6 +106,9 @@ var kindNames = map[string]string{
 
 	// P958.
 	monitor.KindMySQLOtherInstance: "agent tersambung ke MySQL lain",
+
+	// P970.
+	monitor.KindMasterDataChanged: "data master berubah atau mundur",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;
@@ -112,7 +116,8 @@ var kindNames = map[string]string{
 // other kinds link to the server's page.
 var (
 	masterKinds = map[string]bool{monitor.KindMasterLocked: true, monitor.KindMasterDown: true,
-		monitor.KindMasterLockExpired: true, monitor.KindMasterLockKept: true, monitor.KindBackupStale: true}
+		monitor.KindMasterLockExpired: true, monitor.KindMasterLockKept: true, monitor.KindBackupStale: true,
+		monitor.KindMasterDataChanged: true}
 	replicaKinds = map[string]bool{
 		monitor.KindReplicaStopped: true, monitor.KindReplicaDisconnected: true, monitor.KindReplicaLagging: true,
 		monitor.KindReplicaUnlocked: true, monitor.KindMySQLUnreachable: true, monitor.KindBinlogDeadline: true,

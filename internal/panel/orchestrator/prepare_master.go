@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -628,6 +629,7 @@ func (jr *jobRun) masterVerify(ctx context.Context, _ bool) (outcome, error) {
 	if err := jr.call(ctx, jr.job.ServerID, "mysql.status", nil, &st); err != nil {
 		return outcome{}, err
 	}
+	readAt := r.now()
 	if p := masterProblems(st); p != "" {
 		return outcome{}, errors.New("master belum siap: " + p)
 	}
@@ -668,6 +670,11 @@ func (jr *jobRun) masterVerify(ctx context.Context, _ bool) (outcome, error) {
 		return outcome{}, err
 	}
 	if err := r.d.Store.SetServerRole(srv.ID, store.RoleMaster); err != nil {
+		return outcome{}, err
+	}
+	// What this master holds now is the record its reports are compared
+	// with, and ends an alarm of the earlier one (monitor/master_data.go).
+	if err := r.d.Store.RecordMasterData(topo.ID, srv.ID, monitor.MasterSeed(st.ServerUUID, st.GTIDExecuted, readAt)); err != nil {
 		return outcome{}, err
 	}
 	jr.logf("info", "Master siap: binary log ON, GTID ON, format ROW; replika menghubungi %s:%d "+

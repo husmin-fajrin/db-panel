@@ -102,7 +102,7 @@ func AllKinds() []string {
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
 		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested,
-		KindQuarantineGrants, KindStartLogUnwatched, KindMySQLOtherInstance}
+		KindQuarantineGrants, KindStartLogUnwatched, KindMySQLOtherInstance, KindMasterDataChanged}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -155,6 +155,13 @@ type ruleCtx struct {
 	// promoteLocked: the promote lock record the panel holds of a master
 	// reading Terkunci (Monitor.promoteLocked).
 	promoteLocked PromoteLock
+	// masterData is the record of a topology's master; nil for any other
+	// server. masterDataKnown is false when it could not be read.
+	masterData      *store.MasterData
+	masterDataKnown bool
+	// storedMaster: a topology names the server as its master, read with a
+	// master that has no record (the view's role may be older).
+	storedMaster bool
 }
 
 // reportSize is what the panel last heard of the size of a server's
@@ -632,6 +639,27 @@ var alertRules = []alertRule{
 		},
 		close: func(v View, _ ruleCtx) bool {
 			return v.Snap != nil && v.Snap.ProcessCheck == proto.ProcessSame
+		},
+		judgedWhile: func(View, ruleCtx) bool { return true },
+	},
+	{
+		// The latch is in the record (master_data.go), so this closes only
+		// when the record was replaced; an unreadable one closes nothing.
+		kind: KindMasterDataChanged,
+		open: func(_ View, ctx ruleCtx) (bool, string) {
+			if ctx.masterData == nil || ctx.masterData.Alarm == "" {
+				return false, ""
+			}
+			return true, masterDataMessage(*ctx.masterData)
+		},
+		close: func(_ View, ctx ruleCtx) bool {
+			return ctx.masterDataKnown && (ctx.masterData == nil || ctx.masterData.Alarm == "")
+		},
+		closeReason: func(_ View, ctx ruleCtx) string {
+			if !ctx.storedMaster {
+				return textDataNotMaster
+			}
+			return textDataRecorded
 		},
 		judgedWhile: func(View, ruleCtx) bool { return true },
 	},
@@ -1174,6 +1202,16 @@ func (m *Monitor) ruleCtx(id int64, s *serverState, v View, now time.Time) ruleC
 	ctx := ruleCtx{now: now, set: m.settings, unusableSince: s.unusableSince, refusedAt: s.refusedAt,
 		connHighSince: s.connHighSince, syncedSince: s.syncedSince, outSince: s.outSince, repState: s.repState,
 		unpinnedReports: s.unpinnedReports, online: s.online, reportSize: s.reportSize}
+	switch d, err := m.st.GetMasterData(id); {
+	case err == nil:
+		ctx.masterData, ctx.masterDataKnown, ctx.storedMaster = &d, true, true
+	case errors.Is(err, store.ErrNotFound):
+		_, terr := m.st.GetTopologyByMaster(id)
+		ctx.storedMaster = terr == nil
+		ctx.masterDataKnown = terr == nil || errors.Is(terr, store.ErrNotFound)
+	default:
+		m.log.Warn("evaluate alerts: read master data", "server_id", id, "err", err)
+	}
 	if v.Role == store.RoleMaster && v.Status.Code == StatusLocked && m.promoteLocked != nil {
 		ctx.promoteLocked = m.promoteLocked(id)
 	}

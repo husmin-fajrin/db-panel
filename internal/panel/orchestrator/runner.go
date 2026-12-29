@@ -2362,6 +2362,11 @@ type jobState struct {
 	// the job is never failed (finding 1 of the Task 7 review): it ends
 	// partial, so no other promotion of the topology can start.
 	PromoteSent bool `json:"promote_sent,omitempty"`
+	// What mysql.promote answered of the new master, and when the panel
+	// got it: the swap records it (monitor.MasterSeed).
+	NewMasterUUID   string     `json:"new_master_uuid,omitempty"`
+	NewMasterGTID   string     `json:"new_master_gtid,omitempty"`
+	NewMasterReadAt *time.Time `json:"new_master_read_at,omitempty"`
 	// ContinueStanding: this attempt was started by ContinueUnsent
 	// ("Teruskan promote" of the decision box): the master's lock stands
 	// and the candidate holds everything the master holds, so the steps

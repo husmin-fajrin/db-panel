@@ -720,6 +720,9 @@ func (m *Monitor) report(serverID int64, he proto.HealthEvent, periodic bool) {
 		if periodic {
 			m.state(serverID).reportSize = sizeFits
 		}
+		if !he.Backlog {
+			m.judgeMasterData(serverID, &he.Snapshot, at, now)
+		}
 		// The start state of a report older than one already taken (a
 		// forced-check reply overtaken by the event stream) is stale.
 		alerts = m.startResultFromSnapshot(serverID, &he.Snapshot, at)
