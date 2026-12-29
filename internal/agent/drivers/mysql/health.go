@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,7 +47,13 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	if err != nil {
 		s.MySQLError = notConnected
 	} else {
-		s, persisted = d.mysqlHealth(ctx, h)
+		var peer net.Conn
+		s, persisted, peer = d.mysqlHealth(ctx, h)
+		// Which process answered that reading: a report only, after
+		// monMu is released (process_check.go).
+		if s.MySQLOK {
+			s.ProcessCheck, s.ProcessReason = d.processCheck(ctx, h.Layout(), peer)
+		}
 	}
 	s.AgentVersion = version.Version
 	s.RolePin, s.SourcePin, s.PinError = d.pins.Report()
@@ -106,7 +113,7 @@ func (d *Driver) replicaPortsReport() (int, int64) {
 // are OFF it also reads their stored values (persisted, for
 // restartReadOnlyNow); nil otherwise or when they cannot be read, which
 // fails nothing else.
-func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot, *flagValues) {
+func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot, *flagValues, net.Conn) {
 	d.monMu.Lock()
 	defer d.monMu.Unlock()
 	var p proto.ConnectParams
@@ -115,16 +122,18 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 		var err error
 		if p, stored, err = d.Creds.Load(); err != nil {
 			d.dropMonitor()
-			return proto.HealthSnapshot{MySQLError: err.Error()}, nil
+			return proto.HealthSnapshot{MySQLError: err.Error()}, nil, nil
 		}
 	}
 	if !stored {
 		d.dropMonitor()
-		return proto.HealthSnapshot{MySQLError: notConnected}, nil
+		return proto.HealthSnapshot{MySQLError: notConnected}, nil, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
+	// A login made while reading, the first or the pool's own, is noted.
+	ctx = context.WithValue(ctx, dialledKey{}, &d.monPeer)
 	db, err := d.monitorDB(ctx, h, p)
 	if err == nil {
 		var s proto.HealthSnapshot
@@ -140,19 +149,19 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 			text, kind := d.openNeedsRootOf(ctx, db)
 			s.OpenNeedsRoot, s.OpenNeedsRootKind = &text, kind
 			if s.ReadOnly || s.SuperReadOnly {
-				return s, nil
+				return s, nil, d.monPeer.get()
 			}
 			p, perr := readPersistedFlags(ctx, db)
 			if perr != nil {
 				d.warnLimited("stored read-only flags not read for the health report", "err", perr)
-				return s, nil
+				return s, nil, d.monPeer.get()
 			}
 			storedOrder(ctx, db, &p)
-			return s, &p
+			return s, &p, d.monPeer.get()
 		}
 		d.dropMonitor()
 	}
-	return proto.HealthSnapshot{MySQLError: healthError(err), MySQLRefused: errors.Is(err, errListenerRefused)}, nil
+	return proto.HealthSnapshot{MySQLError: healthError(err), MySQLRefused: errors.Is(err, errListenerRefused)}, nil, nil
 }
 
 // monitorDB returns the monitor's connection, opening it when there is none
@@ -178,6 +187,7 @@ func (d *Driver) dropMonitor() {
 		d.monDB.Close()
 	}
 	d.monDB, d.monHost, d.monCreds = nil, nil, proto.ConnectParams{}
+	d.monPeer.set(nil)
 }
 
 // healthError is MySQLError for err: the server's own error when it

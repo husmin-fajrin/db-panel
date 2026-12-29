@@ -27,7 +27,8 @@ const (
 // after a promote that did not finish (HeldSince: appeared, went or
 // began anew), and the lift status lines (PutBackPending appeared or
 // went; its blockers move on every reading; LiftEscalated by its text) and
-// the recorded replica ports (their number, and the full mark).
+// the recorded replica ports (their number, and the full mark) and the
+// answer of the process check.
 // The agent's clock
 // (ClockUnixMS) moves on every reading and is not a change. An empty prev
 // is always a change.
@@ -61,6 +62,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		(prev.PutBackPending == "") != (cur.PutBackPending == ""),
 		prev.LiftEscalated != cur.LiftEscalated,
 		prev.PromoteLockClaimed != cur.PromoteLockClaimed,
+		prev.ProcessCheck != cur.ProcessCheck, prev.ProcessReason != cur.ProcessReason,
 		stringPtrChanged(prev.OpenNeedsRoot, cur.OpenNeedsRoot),
 		prev.OpenNeedsRootKind != cur.OpenNeedsRootKind:
 		return true

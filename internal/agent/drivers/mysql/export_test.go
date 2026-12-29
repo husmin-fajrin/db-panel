@@ -1952,3 +1952,12 @@ func SetQuarantineGrants(read func(context.Context, Host) (string, []string, err
 func PanelMasterGrants(account, version string) []string {
 	return missingGrants(nil, account, requiredGrants(masterGrants, version))
 }
+
+// WrapProcessCheck puts wrap around the process check; run is the real one.
+func WrapProcessCheck(wrap func(run func() (string, string)) (string, string)) (restore func()) {
+	old := runProcessCheck
+	runProcessCheck = func(ctx context.Context, d *Driver, l Layout, c net.Conn) (string, string) {
+		return wrap(func() (string, string) { return old(ctx, d, l, c) })
+	}
+	return func() { runProcessCheck = old }
+}
