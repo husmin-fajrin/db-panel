@@ -1105,7 +1105,8 @@ func TestStartLockMySQLHomeClean(t *testing.T) {
 	// gets MYSQL_HOME (the control); DiscoverLayout passes it only for the
 	// initscript kind.
 	mh := filepath.Join(dir, "my.cnf")
-	help, _ := exec.Command(mysqld, "--verbose", "--help").Output()
+	// A scratch data directory: the run creates and deletes a file there.
+	help, _ := exec.Command(mysqld, "--verbose", "--help", "--datadir="+t.TempDir()).Output()
 	if !strings.Contains(string(help), mh) {
 		t.Fatalf("control: mysqld --verbose --help with MYSQL_HOME does not list %s", mh)
 	}
