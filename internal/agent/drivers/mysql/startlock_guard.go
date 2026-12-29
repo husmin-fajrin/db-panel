@@ -413,9 +413,17 @@ func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 		return
 	}
 	d.bootFailAt = at
+	if d.reportedBootFailure(at) {
+		return // reported by an earlier run of this agent
+	}
 	d.warn("MySQL of the quarantined server failed to start: it could not open the start lock file", "file", path, "at", at)
-	d.recordStart(startResult{Result: proto.QuarantineStartFailed, Decided: now, InitFile: path}, false)
+	kept := d.recordStart(startResult{Result: proto.QuarantineStartFailed, Decided: now, InitFile: path}, false)
 	d.enqueue(proto.EventQuarantineStartFailed, proto.QuarantineStartFailedEvent{File: path, At: at, StartID: startID(now)})
+	// Remembered only once the start result, which tells the panel after a
+	// restart, is on disk.
+	if kept {
+		d.rememberBootFailure(at)
+	}
 }
 
 // sendRoundEvents queues what a guard round has for the panel once the
@@ -543,10 +551,13 @@ func (d *Driver) reportQuarantineStart(h Host, now time.Time, flagsOff bool, ini
 
 // recordStart keeps the judged start on disk (recordStartResult) before it
 // is reported; a failed write is warned and the report is still queued.
-func (d *Driver) recordStart(r startResult, bypassed bool) {
+// It reports whether the result is on disk.
+func (d *Driver) recordStart(r startResult, bypassed bool) bool {
 	if err := d.recordStartResult(r, bypassed); err != nil {
 		d.warn("start result not kept on disk; the report is still sent", "result", r.Result, "err", err)
+		return false
 	}
+	return true
 }
 
 // releaseForPromote releases the start lock a replica still carries

@@ -206,3 +206,74 @@ func TestUnreadableErrorLogReportIsBounded(t *testing.T) {
 		t.Errorf("StartLogUnread (%d bytes) = %q", len(got), got)
 	}
 }
+
+// TestBootFailureNotReportedAgainAfterRestart (R-123): the failure an agent
+// reported is not reported again by the next agent; a newer one is, and so
+// is one whose record cannot be read or could not be written.
+func TestBootFailureNotReportedAgainAfterRestart(t *testing.T) {
+	r := newBootLogRig(t)
+	now := time.Now()
+	record := filepath.Join(filepath.Dir(r.seen), "boot-failure")
+	restarted := func() []time.Time {
+		t.Helper()
+		r.events = nil
+		d := r.agent()
+		r.watch(d, now)
+		r.watch(d, now.Add(5*time.Second))
+		return r.failures(t)
+	}
+	wantOne := func(what string, at time.Time) {
+		t.Helper()
+		if got := restarted(); len(got) != 1 || !got[0].Equal(at) {
+			t.Errorf("%s: failures = %v, want one at %s", what, got, at)
+		}
+	}
+	first := time.Date(2026, 11, 11, 3, 18, 19, 26539000, time.UTC)
+	r.failedAt(t, r.host.logFile, "2026-11-11T03:18:19.026539Z")
+	wantOne("first agent", first)
+	if fi, err := os.Stat(record); err != nil || fi.Mode().Perm()&0o022 != 0 {
+		t.Errorf("record of the reported failure: %v, %v", fi, err)
+	}
+	if got := restarted(); len(got) != 0 {
+		t.Errorf("after a restart the same failure was reported again: %v", got)
+	}
+
+	newer := time.Date(2026, 11, 11, 4, 0, 0, 0, time.UTC)
+	r.failedAt(t, r.host.logFile, "2026-11-11T04:00:00.000000Z")
+	wantOne("a newer failure", newer)
+
+	if err := os.WriteFile(record, []byte("{rusak"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOne("corrupt record", newer)
+
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(record, 0o755); err != nil { // cannot be read or written
+		t.Fatal(err)
+	}
+	wantOne("record cannot be written", newer)
+	wantOne("after that", newer)
+}
+
+// TestBootFailureNotRememberedBeforeItsStartResult: a failure whose start
+// result is not on disk is reported again by the next agent.
+func TestBootFailureNotRememberedBeforeItsStartResult(t *testing.T) {
+	r := newBootLogRig(t)
+	r.failedAt(t, r.host.logFile, "2026-11-11T03:18:19.026539Z")
+	result := filepath.Join(filepath.Dir(r.seen), "start-result")
+	if err := os.Mkdir(result, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(result, "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		r.events = nil
+		r.watch(r.agent(), time.Now())
+		if got := r.failures(t); len(got) != 1 {
+			t.Errorf("agent %d: failures = %v, want one", i+1, got)
+		}
+	}
+}

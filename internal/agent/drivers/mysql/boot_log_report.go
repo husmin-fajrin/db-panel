@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -80,4 +82,45 @@ func bootLogReason(path string, err error) string {
 		return pe.Err.Error()
 	}
 	return err.Error()
+}
+
+// bootFailureName is the file, beside the start result, that remembers the
+// failed start last reported (R-123), so that the next run of the agent
+// does not report the same log line again.
+const bootFailureName = "boot-failure"
+
+// bootFailureRecord is that file: the time of the log line.
+type bootFailureRecord struct {
+	At time.Time `json:"at"`
+}
+
+func (d *Driver) bootFailurePath() string {
+	return filepath.Join(filepath.Dir(d.startResultPath()), bootFailureName)
+}
+
+// reportedBootFailure reports whether the failure logged at at is the one
+// remembered. A file that cannot be read or is corrupt counts as nothing
+// remembered: that errs toward reporting a failure twice, never toward
+// silence. For the same reason only the very same time matches, not an
+// earlier one (a clock set back must not hide a new failure).
+func (d *Driver) reportedBootFailure(at time.Time) bool {
+	var r bootFailureRecord
+	ok, err := readJSON(d.bootFailurePath(), &r)
+	if err != nil {
+		d.warn("last reported start failure not read; it may be reported again", "file", d.bootFailurePath(), "err", err)
+		return false
+	}
+	return ok && r.At.Equal(at)
+}
+
+// rememberBootFailure keeps at; a failed write is warned only.
+func (d *Driver) rememberBootFailure(at time.Time) {
+	path := d.bootFailurePath()
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		err = writeJSON(path, bootFailureRecord{At: at})
+	}
+	if err != nil {
+		d.warn("reported start failure not kept on disk; it may be reported again after a restart", "file", path, "err", err)
+	}
 }
