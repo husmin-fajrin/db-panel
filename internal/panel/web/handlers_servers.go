@@ -196,6 +196,9 @@ type serverDetailPage struct {
 	// ReplicaPortsFull is P876 while the live report of a master says its
 	// replica port list is full; "" otherwise (also: not known).
 	ReplicaPortsFull string
+	// StartLogUnread is the agent's report that the MySQL error log cannot
+	// be read (P932), as its words; "" otherwise (also: not known).
+	StartLogUnread string
 	// LiftLines are the agent's PutBackPending (P425, P425a) and
 	// LiftEscalated (P427), as its words (agentLine); empty when none.
 	LiftLines []string
@@ -906,6 +909,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.LiftLines = liftLines(srv.Name, v.Snap)
 			if monitor.Live(v, p.Online, a.Now(), a.monitorSettings().StaleAfter) {
 				p.ReplicaPortsFull = replicaPortsFullLine(v.Snap)
+				p.StartLogUnread = startLogUnreadLine(srv.Name, v.Snap)
 			}
 			if srv.Role == store.RoleMaster && v.Snap != nil && v.Snap.MySQLOK && a.Hub.IsOnline(srv.ID) {
 				// The leftover lock marker (P418, or P418a while it refuses
@@ -1331,6 +1335,17 @@ const textReplicaPortsFullPage = "Daftar port replika di server ini penuh sejak 
 
 // replicaPortsFullLine is P876 for a master's report that says its replica
 // port list is full (R-118), "" otherwise.
+func startLogUnreadLine(server string, snap *proto.HealthSnapshot) string {
+	if snap == nil || snap.StartLogUnread == "" {
+		return ""
+	}
+	return orchestrator.AgentQuoteN(server, snap.StartLogUnread, maxStartLogWords)
+}
+
+// maxStartLogWords holds the agent's whole sentence: its path and reason
+// are bounded by the agent (500 and 300 bytes) around the fixed words.
+const maxStartLogWords = 1100
+
 func replicaPortsFullLine(snap *proto.HealthSnapshot) string {
 	if snap == nil || snap.RolePin != store.RoleMaster || snap.ReplicaPortsFullSince <= 0 {
 		return ""

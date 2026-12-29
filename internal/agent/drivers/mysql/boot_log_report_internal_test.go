@@ -1,0 +1,208 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// bootLogHost is a Host without MySQL: --print-defaults names logFile as
+// the error log, and Open fails.
+type bootLogHost struct {
+	Host
+	dir, data, logFile string
+}
+
+func (h *bootLogHost) Layout() Layout {
+	return Layout{IncludeDir: h.dir, DataDir: h.data, MysqldPath: "mysqld"}
+}
+
+func (h *bootLogHost) Open(context.Context) (*sql.DB, error) {
+	return nil, errors.New("MySQL uji tidak tersambung")
+}
+
+func (h *bootLogHost) ExecEnv(ctx context.Context, env []string, stdin io.Reader, stdout io.Writer, name string, args ...string) error {
+	return h.ExecEnvAs(ctx, nil, env, stdin, stdout, name, args...)
+}
+
+func (h *bootLogHost) ExecEnvAs(_ context.Context, _ *syscall.Credential, _ []string, _ io.Reader, stdout io.Writer, name string, _ ...string) error {
+	_, err := io.WriteString(stdout, name+" would have been started with the following arguments:\n--user=root --log-error="+h.logFile+"\n")
+	return err
+}
+
+// bootLogRig is a quarantined server's directories: the lock file, the
+// state directory and the place of the error log (root's own, so the agent
+// reads the log itself).
+type bootLogRig struct {
+	host          *bootLogHost
+	lock, seen    string
+	pins          string
+	events        []proto.Event
+	lockWrittenAt time.Time
+}
+
+func newBootLogRig(t *testing.T) *bootLogRig {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: the log's directory must be root's")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &bootLogRig{host: &bootLogHost{dir: dir, data: t.TempDir(), logFile: filepath.Join(dir, "error.log")},
+		seen: filepath.Join(t.TempDir(), "replicas-seen"), pins: t.TempDir(),
+		lockWrittenAt: time.Date(2026, 11, 11, 3, 0, 0, 0, time.UTC)}
+	var err error
+	if r.lock, err = StartLockPath(r.host.Layout()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.lock, []byte(startLockContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(r.lock, r.lockWrittenAt, r.lockWrittenAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.pins, RoleFile), []byte("quarantined\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// agent is a driver as after an agent start: nothing in memory.
+func (r *bootLogRig) agent() *Driver {
+	d := &Driver{PinDir: r.pins, SeenPath: r.seen, Host: r.host}
+	d.Events = bootEvents{r}
+	d.pins, _ = LoadPins(r.pins)
+	return d
+}
+
+type bootEvents struct{ r *bootLogRig }
+
+func (e bootEvents) Emit(ev proto.Event) error { e.r.events = append(e.r.events, ev); return nil }
+
+func (r *bootLogRig) watch(d *Driver, now time.Time) {
+	d.watchBootFailure(context.Background(), r.host, now)
+	d.FlushEvents()
+}
+
+// failedAt appends the line mysqld logs when it cannot open the lock file.
+func (r *bootLogRig) failedAt(t *testing.T, path, ts string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(ts + " 0 [ERROR] [Server] " + bootstrapFailed + r.lock + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *bootLogRig) failures(t *testing.T) []time.Time {
+	t.Helper()
+	var out []time.Time
+	for _, e := range r.events {
+		if e.Type != proto.EventQuarantineStartFailed {
+			continue
+		}
+		var p proto.QuarantineStartFailedEvent
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p.At)
+	}
+	return out
+}
+
+// TestUnreadableErrorLogIsReported (R-122): an error log that cannot be
+// read is in the health report, with its path and the reason, for as long
+// as it cannot be read, and no line of it is sent.
+func TestUnreadableErrorLogIsReported(t *testing.T) {
+	r := newBootLogRig(t)
+	d := r.agent()
+	now := time.Now()
+	log := r.host.logFile
+	report := func() string {
+		now = now.Add(5 * time.Second)
+		r.watch(d, now)
+		return d.Snapshot(context.Background()).StartLogUnread
+	}
+	wantReport := func(reason string) {
+		t.Helper()
+		got := report()
+		if !strings.Contains(got, "tidak terbaca") || !strings.Contains(got, log) || !strings.Contains(got, reason) {
+			t.Errorf("StartLogUnread = %q, want the path %s and %q", got, log, reason)
+		}
+		if strings.Contains(got, bootstrapFailed) {
+			t.Errorf("StartLogUnread = %q carries log content", got)
+		}
+		if again := report(); again != got {
+			t.Errorf("the next round's report = %q, want the same %q", again, got)
+		}
+	}
+
+	wantReport("berkasnya tidak ada")
+
+	target := filepath.Join(r.host.dir, "real.log")
+	r.failedAt(t, target, "2026-11-11T03:18:19.000000Z")
+	if err := os.Symlink(target, log); err != nil {
+		t.Fatal(err)
+	}
+	wantReport("symlink")
+	if got := r.failures(t); len(got) != 0 {
+		t.Errorf("failures read through the symlink: %v", got)
+	}
+
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(log, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantReport("bukan berkas biasa")
+
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	r.failedAt(t, log, "2026-11-11T02:00:00.000000Z") // older than the lock file
+	if got := report(); got != "" {
+		t.Errorf("StartLogUnread = %q after the log became readable", got)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	wantReport("berkasnya tidak ada")
+
+	// MySQL answers again: the log is not watched and nothing is reported.
+	d.qUp = true
+	d.promoteMu.Lock()
+	d.guardStartLock(context.Background(), r.host, now)
+	d.promoteMu.Unlock()
+	if got := d.Snapshot(context.Background()).StartLogUnread; got != "" {
+		t.Errorf("StartLogUnread = %q while MySQL answers", got)
+	}
+}
+
+// TestUnreadableErrorLogReportIsBounded: a long or hostile log path is cut
+// and carries no control characters.
+func TestUnreadableErrorLogReportIsBounded(t *testing.T) {
+	r := newBootLogRig(t)
+	r.host.logFile = filepath.Join(r.host.dir, "a\x1b\u202eb"+strings.Repeat("x", 5000))
+	d := r.agent()
+	r.watch(d, time.Now())
+	got := d.Snapshot(context.Background()).StartLogUnread
+	if got == "" || len(got) > 1200 || strings.ContainsAny(got, "\x1b\u202e\n") {
+		t.Errorf("StartLogUnread (%d bytes) = %q", len(got), got)
+	}
+}

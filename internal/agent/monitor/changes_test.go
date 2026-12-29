@@ -94,6 +94,10 @@ func TestChanged(t *testing.T) {
 		{name: "root release", cur: func(s *proto.HealthSnapshot) { s.RootRelease = "unknown" }, want: true},
 		{name: "port list full", cur: func(s *proto.HealthSnapshot) { s.ReplicaPortsFullSince = 1 }, want: true},
 		{name: "replica port count", cur: func(s *proto.HealthSnapshot) { s.ReplicaPorts = 3 }, want: true},
+		{name: "error log unreadable", cur: func(s *proto.HealthSnapshot) { s.StartLogUnread = "x" }, want: true},
+		{name: "error log reason changes", prev: func(s *proto.HealthSnapshot) { s.StartLogUnread = "x" },
+			cur: func(s *proto.HealthSnapshot) { s.StartLogUnread = "y" }, want: true},
+		{name: "error log readable again", prev: func(s *proto.HealthSnapshot) { s.StartLogUnread = "x" }, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

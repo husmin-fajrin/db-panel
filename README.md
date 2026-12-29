@@ -4720,10 +4720,15 @@ Yang perlu diketahui:
   hanya bila berkas biasa, bukan symlink atau FIFO) dan panel membuka
   peringatan Kritis "MySQL master lama gagal menyala karena berkas kunci
   tidak terbaca" dengan langkah perbaikannya. Arah gagal ini
-  aman bagi data. Bila berkas log error MySQL itu sendiri berupa symlink,
-  penjaga tidak membacanya, jadi MySQL yang gagal menyala karena berkas kunci
-  tidak dilaporkan ke panel; agent hanya menulis peringatan di journal-nya
-  sekali semenit. Bila barisnya dihapus saat agent berjalan, agent
+  aman bagi data. Bila log error itu tidak bisa dibaca (berkasnya tidak ada,
+  symlink yang tidak dibaca agent, bukan berkas biasa, atau gagal dibaca), MySQL
+  yang gagal menyala tidak bisa dikenali. Selama agent belum berhasil masuk ke
+  MySQL, halaman server menampilkan pesan dari agent "Log error MySQL tidak
+  terbaca: <berkas> (<sebab>). Agent belum berhasil masuk ke MySQL di server
+  ini, dan dari log itu tidak bisa dipastikan apakah MySQL gagal menyala.
+  Periksa MySQL dan berkas log itu di server ini." Pesan itu tidak mengubah
+  kunci atau karantina apa pun, dan hilang sendiri begitu log terbaca atau
+  MySQL menjawab. Bila barisnya dihapus saat agent berjalan, agent
   menulisnya lagi; bila dihapus saat agent mati, MySQL menyala tanpa kunci
   start: ia tetap baca-saja hanya bila `read_only` dan `super_read_only`
   ON sempat tersimpan (`SET PERSIST`) sebelumnya, dan agent melaporkan

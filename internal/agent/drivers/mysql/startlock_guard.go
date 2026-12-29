@@ -162,6 +162,7 @@ func (d *Driver) guardStartLock(ctx context.Context, h Host, now time.Time) {
 	// by the clear itself); only a quarantine's state is ever written again.
 	if role != roleQuarantined {
 		d.clearStartResult()
+		d.startLogUnread.Store(nil)
 	} else {
 		d.retryStartResult()
 	}
@@ -175,6 +176,7 @@ func (d *Driver) guardStartLock(ctx context.Context, h Host, now time.Time) {
 			d.watchBootFailure(ctx, h, now)
 		} else {
 			d.bootSince = time.Time{}
+			d.startLogUnread.Store(nil)
 		}
 		return
 	}
@@ -354,7 +356,8 @@ func (d *Driver) warnStartLock(now time.Time, msg string, err error) {
 // bootSince when the guard had to write the file again (and newer than
 // the last one reported) saying mysqld could not open it
 // (EventQuarantineStartFailed). Without a log_error option the log is not
-// watched. The caller holds promoteMu.
+// watched; a log that cannot be found or read is reported as such
+// (setStartLogUnread). The caller holds promoteMu.
 func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 	l := h.Layout()
 	path, err := StartLockPath(l)
@@ -368,30 +371,39 @@ func (d *Driver) watchBootFailure(ctx context.Context, h Host, now time.Time) {
 	if d.bootLogAt.IsZero() || now.Sub(d.bootLogAt) >= startLockRetry || now.Before(d.bootLogAt) {
 		runs, err := readEffectiveOptions(ctx, h)
 		if err != nil {
+			d.setStartLogUnread("lokasinya tidak diketahui", "opsi MySQL tidak bisa dibaca: "+err.Error())
 			return
 		}
 		// The service account's run, when there is one, is how mysqld
 		// starts.
 		d.bootLog, d.bootLogAt = runs[len(runs)-1].LogError, now
+		d.bootLogNoDir = ""
 		if d.bootLog != "" && !filepath.IsAbs(d.bootLog) {
 			if l.DataDir == "" {
-				d.bootLog = ""
+				d.bootLogNoDir, d.bootLog = d.bootLog, ""
 			} else {
 				d.bootLog = filepath.Join(l.DataDir, d.bootLog)
 			}
 		}
 	}
 	if d.bootLog == "" {
+		if d.bootLogNoDir != "" {
+			d.setStartLogUnread(d.bootLogNoDir, "datadir MySQL tidak diketahui")
+		} else {
+			d.startLogUnread.Store(nil)
+		}
 		return
 	}
 	tail, err := readBootLogTail(ctx, h, d.bootLog, func(msg string) { d.warnLimited(msg, "file", d.bootLog) })
 	if err != nil {
+		d.setStartLogUnread(d.bootLog, bootLogReason(d.bootLog, err))
 		if now.Sub(d.bootLogWarnAt) >= startLockRetry || now.Before(d.bootLogWarnAt) {
 			d.bootLogWarnAt = now
 			d.warn("MySQL error log not read; a failed start is not reported", "file", d.bootLog, "err", err)
 		}
 		return
 	}
+	d.startLogUnread.Store(nil)
 	since := fi.ModTime()
 	if !d.bootSince.IsZero() && d.bootSince.Before(since) {
 		since = d.bootSince

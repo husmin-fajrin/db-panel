@@ -83,6 +83,13 @@ type HealthSnapshot struct {
 	// StartResult is set while the role pin is quarantined and a start was judged; nil otherwise and from an older agent.
 	StartResult *StartResultState `json:"start_result,omitempty"`
 
+	// StartLogUnread is set while the role pin is quarantined, MySQL does
+	// not answer the agent and its error log cannot be read (P932): the
+	// agent's sentence with the path and the reason, never a line of the
+	// log. A failed start cannot be seen then. "" otherwise, and from an
+	// older agent.
+	StartLogUnread string `json:"start_log_unread,omitempty"`
+
 	// ClockUnixMS is the agent's wall clock when the snapshot was taken,
 	// in Unix milliseconds; 0 from an agent before this field.
 	ClockUnixMS int64 `json:"clock_unix_ms,omitempty"`

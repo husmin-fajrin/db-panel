@@ -66,6 +66,9 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 		}
 	}
 	s.StartResult = d.StartResult(d.now())
+	if d.pins.RoleIs(roleQuarantined) {
+		s.StartLogUnread = d.startLogUnreadNow()
+	}
 	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
 	s.HeldSince = d.heldSince()
 	s.ReplicaPorts, s.ReplicaPortsFullSince = d.replicaPortsReport()
